@@ -1,0 +1,6 @@
+.git
+deploy
+charts
+docs
+bin
+*.md

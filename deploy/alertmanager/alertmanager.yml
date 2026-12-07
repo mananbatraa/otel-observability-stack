@@ -1,0 +1,29 @@
+# Routes page-severity alerts and ticket-severity alerts to separate
+# receivers. Receivers are webhooks to a placeholder URL; point them at
+# Slack/PagerDuty/Opsgenie in a real deployment.
+route:
+  receiver: ticket
+  group_by: [alertname, slo, service_name]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: [severity="page"]
+      receiver: page
+      repeat_interval: 1h
+
+# A fast-burn page already covers the slow-burn ticket for the same SLO.
+inhibit_rules:
+  - source_matchers: [severity="page"]
+    target_matchers: [severity="ticket"]
+    equal: [slo, service_name]
+
+receivers:
+  - name: page
+    webhook_configs:
+      - url: http://alert-sink.invalid/page
+        send_resolved: true
+  - name: ticket
+    webhook_configs:
+      - url: http://alert-sink.invalid/ticket
+        send_resolved: true

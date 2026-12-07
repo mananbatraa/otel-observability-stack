@@ -121,7 +121,7 @@ func New(repo *Repo, catalog *shop.Client, pay PaymentGateway, inj *faults.Injec
 	}
 	if s.value, err = tel.Meter.Float64Histogram("shop.order.value",
 		metric.WithDescription("Value of placed orders."),
-		metric.WithUnit("USD"),
+		metric.WithUnit("{USD}"),
 		metric.WithExplicitBucketBoundaries(10, 25, 50, 100, 250, 500, 1000, 2500)); err != nil {
 		return nil, err
 	}

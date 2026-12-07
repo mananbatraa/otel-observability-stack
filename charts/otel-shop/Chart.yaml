@@ -1,0 +1,14 @@
+apiVersion: v2
+name: otel-shop
+description: >-
+  Three OpenTelemetry-instrumented Go services (storefront, orders, catalog),
+  an OTel Collector, SLO burn-rate PrometheusRules and Grafana dashboards.
+  Point the collector at your Tempo/Loki/Prometheus, or install the
+  backends with the upstream charts (see README).
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords: [opentelemetry, observability, slo, grafana, prometheus]
+home: https://github.com/mananbatraa/otel-observability-stack
+sources:
+  - https://github.com/mananbatraa/otel-observability-stack

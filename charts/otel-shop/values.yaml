@@ -1,0 +1,102 @@
+# -- Image settings shared by all services; each image is
+# <registry>/<repository-prefix><service>:<tag>.
+image:
+  registry: ghcr.io
+  repositoryPrefix: mananbatraa/otel-observability-stack/
+  tag: ""          # defaults to .Chart.AppVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# -- deployment.environment.name on every signal.
+environment: kubernetes
+
+telemetry:
+  # Root-span sampling ratio (parent-based); 1 keeps every trace.
+  traceSampleRatio: "1"
+  metricExportInterval: 10s
+  logLevel: info
+
+services:
+  storefront:
+    enabled: true
+    replicas: 2
+    port: 8080
+    env: {}
+    resources:
+      requests: { cpu: 50m, memory: 32Mi }
+      limits: { memory: 128Mi }
+  orders:
+    enabled: true
+    replicas: 2
+    port: 8081
+    env:
+      PAYMENT_DECLINE_RATE: "0.03"
+    resources:
+      requests: { cpu: 50m, memory: 32Mi }
+      limits: { memory: 128Mi }
+  catalog:
+    enabled: true
+    replicas: 1          # in-memory stock: keep a single replica
+    port: 8082
+    env:
+      RESTOCK_INTERVAL: 30s
+    resources:
+      requests: { cpu: 50m, memory: 32Mi }
+      limits: { memory: 128Mi }
+
+loadgen:
+  enabled: true
+  rps: 10
+  checkoutRatio: "0.3"
+  resources:
+    requests: { cpu: 20m, memory: 16Mi }
+    limits: { memory: 64Mi }
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+collector:
+  enabled: true
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.141.0"
+  replicas: 1
+  # Backends the collector exports to.
+  tempoEndpoint: tempo.observability.svc.cluster.local:4317
+  lokiEndpoint: http://loki.observability.svc.cluster.local:3100/otlp
+  resources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { memory: 512Mi }
+  # Create a ServiceMonitor (prometheus-operator) for the collector's
+  # application-metrics endpoint (:8889) and its own telemetry (:8888).
+  serviceMonitor:
+    enabled: true
+    interval: 15s
+    labels: {}
+
+# PrometheusRule with the SLO recording rules and all alerts
+# (prometheus-operator CRD). Rules are copied from deploy/prometheus/rules.
+prometheusRule:
+  enabled: true
+  labels: {}
+
+# ConfigMaps picked up by the Grafana dashboard sidecar
+# (kube-prometheus-stack / grafana chart: sidecar.dashboards.enabled=true).
+grafanaDashboards:
+  enabled: true
+  labels:
+    grafana_dashboard: "1"
+  folder: OTel Stack
+
+podSecurityContext:
+  runAsNonRoot: true
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]

@@ -1,0 +1,99 @@
+{{- $root := . -}}
+{{- range $name, $svc := .Values.services }}
+{{- if $svc.enabled }}
+{{- $ctx := dict "root" $root "component" $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "otel-shop.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "otel-shop.labels" $root | nindent 4 }}
+    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ $svc.replicas }}
+  selector:
+    matchLabels:
+      {{- include "otel-shop.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "otel-shop.labels" $root | nindent 8 }}
+        {{- include "otel-shop.selectorLabels" $ctx | nindent 8 }}
+    spec:
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "otel-shop.image" $ctx | quote }}
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+          env:
+            {{- include "otel-shop.commonEnv" $ctx | nindent 12 }}
+            - name: ADDR
+              value: ":{{ $svc.port }}"
+            # Keep serving while the endpoint is removed from Services.
+            - name: SHUTDOWN_DRAIN_DELAY
+              value: "5s"
+            {{- if ne $name "catalog" }}
+            - name: CATALOG_URL
+              value: {{ include "otel-shop.serviceURL" (dict "root" $root "component" "catalog") | quote }}
+            {{- end }}
+            {{- if eq $name "storefront" }}
+            - name: ORDERS_URL
+              value: {{ include "otel-shop.serviceURL" (dict "root" $root "component" "orders") | quote }}
+            {{- end }}
+            {{- range $k, $v := $svc.env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml $svc.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $root.Values.securityContext | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "otel-shop.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "otel-shop.labels" $root | nindent 4 }}
+    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
+spec:
+  selector:
+    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+{{- if and $root.Values.podDisruptionBudget.enabled (gt (int $svc.replicas) 1) }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "otel-shop.fullname" $root }}-{{ $name }}
+  labels:
+    {{- include "otel-shop.allLabels" $root | nindent 4 }}
+spec:
+  minAvailable: {{ $root.Values.podDisruptionBudget.minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "otel-shop.selectorLabels" $ctx | nindent 6 }}
+{{- end }}
+{{- end }}
+{{- end }}

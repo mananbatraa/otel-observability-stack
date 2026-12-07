@@ -1,0 +1,13 @@
+otel-shop is installed.
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "otel-shop.fullname" . }}-storefront 8080:{{ .Values.services.storefront.port }}
+  curl -s localhost:8080/api/products
+
+Telemetry goes to {{ include "otel-shop.fullname" . }}-collector, which exports traces to
+{{ .Values.collector.tempoEndpoint }} and logs to {{ .Values.collector.lokiEndpoint }}.
+Prometheus scrapes application metrics from the collector on :8889
+{{- if .Values.collector.serviceMonitor.enabled }} (ServiceMonitor created){{ end }}.
+
+Inject faults to watch the SLO burn-rate alerts fire:
+
+  curl -X PUT localhost:8080/admin/faults -d '{"error_rate":0.2}'

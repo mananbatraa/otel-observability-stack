@@ -1,0 +1,98 @@
+# OpenTelemetry Collector (contrib) pipeline for the demo stack.
+#
+#   services --OTLP--> collector --+--> Tempo        (traces, OTLP/gRPC)
+#                                   +--> Loki         (logs, native OTLP/HTTP)
+#                                   +--> :8889        (metrics, scraped by Prometheus)
+#
+# The spanmetrics and servicegraph connectors turn traces into RED metrics
+# and the service-graph edges Grafana draws, so no separate metrics
+# generator is needed in Tempo.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Refuse data before the process runs out of memory; must be first.
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+  batch:
+    send_batch_size: 8192
+    timeout: 2s
+  # Drop health-check noise if a client instruments probes anyway.
+  filter/probes:
+    error_mode: ignore
+    traces:
+      span:
+        - 'attributes["url.path"] == "/healthz" or attributes["url.path"] == "/readyz"'
+
+connectors:
+  spanmetrics:
+    histogram:
+      explicit:
+        buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s]
+    dimensions:
+      - name: http.response.status_code
+    exemplars:
+      enabled: true
+    metrics_flush_interval: 15s
+  servicegraph:
+    latency_histogram_buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s]
+    store:
+      ttl: 5s
+      max_items: 10000
+
+exporters:
+  otlp/tempo:
+    endpoint: ${env:TEMPO_OTLP_ENDPOINT}
+    tls:
+      insecure: true
+  otlphttp/loki:
+    endpoint: ${env:LOKI_OTLP_ENDPOINT}
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    # Promote resource attributes (service.name, deployment.environment...)
+    # to labels so PromQL can filter by service.
+    resource_to_telemetry_conversion:
+      enabled: true
+    # OpenMetrics exposition carries exemplars (trace IDs on histogram
+    # buckets), which Grafana links to Tempo.
+    enable_open_metrics: true
+    # Series from a stopped service disappear after this, which is what
+    # the ShopServiceTelemetryMissing alert detects.
+    metric_expiration: 2m
+  debug:
+    verbosity: basic
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/probes, batch]
+      exporters: [otlp/tempo, spanmetrics, servicegraph]
+    metrics:
+      receivers: [otlp, spanmetrics, servicegraph]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/loki]

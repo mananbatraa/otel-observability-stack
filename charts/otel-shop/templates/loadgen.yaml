@@ -1,0 +1,40 @@
+{{- if .Values.loadgen.enabled }}
+{{- $ctx := dict "root" . "component" "loadgen" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "otel-shop.fullname" . }}-loadgen
+  labels:
+    {{- include "otel-shop.labels" . | nindent 4 }}
+    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "otel-shop.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "otel-shop.labels" . | nindent 8 }}
+        {{- include "otel-shop.selectorLabels" $ctx | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: loadgen
+          image: {{ include "otel-shop.image" $ctx | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          env:
+            {{- include "otel-shop.commonEnv" $ctx | nindent 12 }}
+            - name: TARGET_URL
+              value: {{ include "otel-shop.serviceURL" (dict "root" . "component" "storefront") | quote }}
+            - name: RPS
+              value: {{ .Values.loadgen.rps | quote }}
+            - name: CHECKOUT_RATIO
+              value: {{ .Values.loadgen.checkoutRatio | quote }}
+          resources:
+            {{- toYaml .Values.loadgen.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+{{- end }}

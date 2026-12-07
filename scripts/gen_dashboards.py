@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Generate the provisioned Grafana dashboards.
+
+Dashboard JSON is long and repetitive; generating it keeps panel IDs,
+datasource references and grid positions consistent. CI regenerates the
+files and fails if the committed copies differ.
+
+    python3 scripts/gen_dashboards.py deploy/grafana/dashboards
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+PROM = {"type": "prometheus", "uid": "prometheus"}
+LOKI = {"type": "loki", "uid": "loki"}
+TEMPO = {"type": "tempo", "uid": "tempo"}
+
+Panel = dict[str, Any]
+
+
+class Layout:
+    """Places panels left to right on Grafana's 24-column grid."""
+
+    def __init__(self) -> None:
+        self.x = 0
+        self.y = 0
+        self.row_h = 0
+        self.next_id = 1
+        self.panels: list[Panel] = []
+
+    def add(self, panel: Panel, w: int = 12, h: int = 8) -> None:
+        if self.x + w > 24:
+            self.x, self.y, self.row_h = 0, self.y + self.row_h, 0
+        panel["id"] = self.next_id
+        panel["gridPos"] = {"x": self.x, "y": self.y, "w": w, "h": h}
+        self.next_id += 1
+        self.x += w
+        self.row_h = max(self.row_h, h)
+        self.panels.append(panel)
+
+    def row(self, title: str) -> None:
+        if self.x:
+            self.x, self.y, self.row_h = 0, self.y + self.row_h, 0
+        self.panels.append({
+            "id": self.next_id, "type": "row", "title": title, "collapsed": False,
+            "gridPos": {"x": 0, "y": self.y, "w": 24, "h": 1}, "panels": [],
+        })
+        self.next_id += 1
+        self.y += 1
+
+
+def target(expr: str, legend: str = "", ref: str = "A", exemplar: bool = False, instant: bool = False) -> dict[str, Any]:
+    t: dict[str, Any] = {"datasource": PROM, "expr": expr, "refId": ref, "legendFormat": legend or "__auto"}
+    if exemplar:
+        t["exemplar"] = True
+    if instant:
+        t["instant"] = True
+        t["range"] = False
+    return t
+
+
+def timeseries(title: str, targets: list[dict[str, Any]], unit: str = "short", desc: str = "",
+               stack: bool = False, thresholds: list[tuple[float, str]] | None = None,
+               min_: float | None = None, max_: float | None = None) -> Panel:
+    defaults: dict[str, Any] = {
+        "unit": unit,
+        "custom": {
+            "drawStyle": "line", "lineWidth": 1, "fillOpacity": 10 if not stack else 60,
+            "showPoints": "never", "spanNulls": True,
+            "stacking": {"mode": "normal" if stack else "none", "group": "A"},
+        },
+    }
+    if thresholds:
+        defaults["custom"]["thresholdsStyle"] = {"mode": "dashed"}
+        defaults["thresholds"] = {"mode": "absolute", "steps": [{"color": "green", "value": None}] + [
+            {"color": c, "value": v} for v, c in thresholds
+        ]}
+    if min_ is not None:
+        defaults["min"] = min_
+    if max_ is not None:
+        defaults["max"] = max_
+    return {
+        "type": "timeseries", "title": title, "description": desc, "datasource": PROM,
+        "targets": targets,
+        "fieldConfig": {"defaults": defaults, "overrides": []},
+        "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+    }
+
+
+def stat(title: str, expr: str, unit: str = "short", desc: str = "",
+         steps: list[tuple[float | None, str]] | None = None, decimals: int | None = None) -> Panel:
+    defaults: dict[str, Any] = {
+        "unit": unit,
+        "thresholds": {"mode": "absolute", "steps": [
+            {"color": c, "value": v} for v, c in (steps or [(None, "green")])
+        ]},
+    }
+    if decimals is not None:
+        defaults["decimals"] = decimals
+    return {
+        "type": "stat", "title": title, "description": desc, "datasource": PROM,
+        "targets": [target(expr, instant=True)],
+        "fieldConfig": {"defaults": defaults, "overrides": []},
+        "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
+                    "colorMode": "background", "graphMode": "none", "textMode": "value_and_name"},
+    }
+
+
+def dashboard(uid: str, title: str, desc: str, layout: Layout, variables: list[dict[str, Any]],
+              links: list[dict[str, Any]] | None = None, refresh: str = "30s", time_from: str = "now-1h") -> dict[str, Any]:
+    return {
+        "uid": uid, "title": title, "description": desc,
+        "tags": ["otel-stack"], "timezone": "browser", "editable": False,
+        "schemaVersion": 41, "version": 1, "refresh": refresh,
+        "time": {"from": time_from, "to": "now"},
+        "templating": {"list": variables},
+        "annotations": {"list": [{
+            "builtIn": 1, "datasource": {"type": "grafana", "uid": "-- Grafana --"},
+            "enable": True, "hide": True, "iconColor": "rgba(0, 211, 255, 1)",
+            "name": "Annotations & Alerts", "type": "dashboard",
+        }]},
+        "links": links or [{"type": "dashboards", "tags": ["otel-stack"], "asDropdown": True, "title": "Dashboards"}],
+        "panels": layout.panels,
+    }
+
+
+def query_var(name: str, label: str, query: str, multi: bool = False, include_all: bool = False) -> dict[str, Any]:
+    return {
+        "type": "query", "name": name, "label": label, "datasource": PROM,
+        "query": {"qryType": 1, "query": query, "refId": "PrometheusVariableQueryEditor-VariableQuery"},
+        "definition": query, "refresh": 2, "sort": 1, "multi": multi, "includeAll": include_all,
+        "current": {}, "options": [],
+    }
+
+
+# --------------------------------------------------------------------------
+# Service overview (RED + business metrics + logs, per service)
+
+def services_overview() -> dict[str, Any]:
+    sel = 'service_name="$service"'
+    L = Layout()
+    L.row("Requests (RED)")
+    L.add(timeseries("Request rate by route", [target(
+        f"sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))",
+        "{{http_route}}")], unit="reqps", desc="Server requests per second, by matched route."), w=8)
+    L.add(timeseries("Error ratio (5xx) by route", [target(
+        f'(sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel},http_response_status_code=~"5.."}}[$__rate_interval])) or (0 * sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))))'
+        f" / sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))",
+        "{{http_route}}")], unit="percentunit", min_=0, thresholds=[(0.005, "orange"), (0.05, "red")],
+        desc="Share of requests answered with a 5xx. The dashed line is the 0.5% availability budget."), w=8)
+    L.add(timeseries("Responses by status code", [target(
+        f"sum by (http_response_status_code) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))",
+        "{{http_response_status_code}}")], unit="reqps", stack=True), w=8)
+    L.add(timeseries("Latency p50 / p95 / p99 (exemplars link to traces)", [
+        target(f"histogram_quantile(0.50, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))", "p50", "A"),
+        target(f"histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))", "p95", "B", exemplar=True),
+        target(f"histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))", "p99", "C"),
+    ], unit="s", thresholds=[(0.3, "red")],
+        desc="Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. Dashed line: 300ms checkout SLO."), w=12)
+    L.add(timeseries("p95 latency by route", [target(
+        f"histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))",
+        "{{http_route}}")], unit="s"), w=12)
+
+    L.row("Dependencies")
+    L.add(timeseries("Outgoing call p95 by peer", [target(
+        f"histogram_quantile(0.95, sum by (le, server_address) (rate(http_client_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))",
+        "{{server_address}}")], unit="s", desc="Latency this service sees when calling others (client spans)."), w=12)
+    L.add(timeseries("Service graph: request rate per edge", [target(
+        "sum by (client, server) (rate(traces_service_graph_request_total[$__rate_interval]))",
+        "{{client}} → {{server}}")], unit="reqps",
+        desc="Edges derived from traces by the collector's servicegraph connector."), w=12)
+
+    L.row("Business")
+    L.add(timeseries("Orders by outcome", [target(
+        "sum by (outcome) (rate(shop_orders_total[$__rate_interval]))", "{{outcome}}")],
+        unit="reqps", stack=True), w=8)
+    L.add(timeseries("Checkout duration p95 by outcome", [target(
+        "histogram_quantile(0.95, sum by (le, outcome) (rate(shop_checkout_duration_seconds_bucket[$__rate_interval])))",
+        "{{outcome}}")], unit="s"), w=8)
+    L.add(timeseries("Stock by product", [target("min by (product_id) (shop_catalog_stock)", "{{product_id}}")],
+        thresholds=[(10, "red")], desc="Dashed line: CatalogStockLow threshold."), w=8)
+    L.add(timeseries("Payment gateway p95 by result", [target(
+        "histogram_quantile(0.95, sum by (le, payment_result) (rate(shop_payment_duration_seconds_bucket[$__rate_interval])))",
+        "{{payment_result}}")], unit="s"), w=8)
+    L.add(timeseries("Revenue per minute by tier", [target(
+        "sum by (customer_tier) (rate(shop_order_value_sum[$__rate_interval])) * 60", "{{customer_tier}}")],
+        unit="currencyUSD", stack=True), w=8)
+    L.add(timeseries("Stock reservations by result", [target(
+        "sum by (result) (rate(shop_catalog_reservations_total[$__rate_interval]))", "{{result}}")],
+        unit="reqps", stack=True), w=8)
+
+    L.row("Runtime")
+    L.add(timeseries("Heap in use", [target(f"sum by (service_instance_id) (go_memory_used_bytes{{{sel}}})", "{{service_instance_id}}")], unit="bytes"), w=8)
+    L.add(timeseries("Goroutines", [target(f"sum by (service_instance_id) (go_goroutine_count{{{sel}}})", "{{service_instance_id}}")]), w=8)
+    L.add(timeseries("Allocation rate", [target(f"sum by (service_instance_id) (rate(go_memory_allocated_bytes_total{{{sel}}}[$__rate_interval]))", "{{service_instance_id}}")], unit="Bps"), w=8)
+
+    L.row("Logs")
+    L.add({
+        "type": "logs", "title": "Logs ($service) - expand a line and follow TraceID to Tempo", "datasource": LOKI,
+        "targets": [{"datasource": LOKI, "refId": "A", "expr": '{service_name="$service"} | detected_level=~"$level"'}],
+        "options": {"showTime": True, "wrapLogMessage": True, "sortOrder": "Descending", "enableLogDetails": True,
+                    "dedupStrategy": "none", "prettifyLogMessage": False},
+    }, w=24, h=10)
+
+    level = {
+        "type": "custom", "name": "level", "label": "Log level", "query": "info,warn,error,debug",
+        "multi": True, "includeAll": True, "allValue": ".+",
+        "current": {"text": ["All"], "value": ["$__all"]},
+        "options": [],
+    }
+    return dashboard("shop-overview", "Shop services overview",
+                     "RED metrics, dependencies, business KPIs, runtime and logs for one service.",
+                     L, [query_var("service", "Service", 'label_values(target_info{service_namespace="shop"}, service_name)'), level])
+
+
+# --------------------------------------------------------------------------
+# SLOs and error budgets
+
+def slo_dashboard() -> dict[str, Any]:
+    s = 'slo="$slo"'
+    L = Layout()
+    L.row("Objective")
+    L.add(stat("Objective", f"slo:objective:ratio{{{s}}}", "percentunit", decimals=2), w=4, h=5)
+    L.add(stat("Error ratio (1h)", f"slo:sli_error:ratio_rate1h{{{s}}}", "percentunit", decimals=3,
+               steps=[(None, "green"), (0.005, "orange"), (0.05, "red")]), w=5, h=5)
+    L.add(stat("Burn rate (1h)", f"slo:sli_error:ratio_rate1h{{{s}}} / on (slo, service_name) slo:error_budget:ratio{{{s}}}",
+               "x", decimals=1, steps=[(None, "green"), (1, "orange"), (14.4, "red")],
+               desc="1 = spending the budget exactly over 30 days. 14.4 for 1h pages."), w=5, h=5)
+    L.add(stat("Budget remaining (3d)",
+               f"clamp_min(1 - slo:sli_error:ratio_rate3d{{{s}}} / on (slo, service_name) slo:error_budget:ratio{{{s}}}, -1)",
+               "percentunit", decimals=1, steps=[(None, "red"), (0.25, "orange"), (0.5, "green")],
+               desc="Share of the error budget left if the last 3 days' error ratio held for the whole SLO period."), w=5, h=5)
+    L.add({
+        "type": "alertlist", "title": "Firing SLO alerts", "datasource": None,
+        "options": {"alertInstanceLabelFilter": "slo=\"$slo\"", "showInstances": True, "maxItems": 10,
+                    "sortOrder": 1, "viewMode": "list", "groupMode": "default", "dashboardAlerts": False,
+                    "alertName": "", "datasource": "Prometheus",
+                    "stateFilter": {"firing": True, "pending": True, "noData": False, "normal": False, "error": True}},
+    }, w=5, h=5)
+
+    L.row("Burn rate by window")
+    L.add(timeseries("Burn rate - page windows (1h & 5m > 14.4, 6h & 30m > 6)", [
+        target(f"slo:sli_error:ratio_rate{w}{{{s}}} / on (slo, service_name) slo:error_budget:ratio{{{s}}}", w, chr(65 + i))
+        for i, w in enumerate(["5m", "30m", "1h", "6h"])
+    ], unit="x", thresholds=[(6, "orange"), (14.4, "red")]), w=12, h=9)
+    L.add(timeseries("Burn rate - ticket windows (1d & 2h > 3, 3d & 6h > 1)", [
+        target(f"slo:sli_error:ratio_rate{w}{{{s}}} / on (slo, service_name) slo:error_budget:ratio{{{s}}}", w, chr(65 + i))
+        for i, w in enumerate(["2h", "6h", "1d", "3d"])
+    ], unit="x", thresholds=[(1, "orange"), (3, "red")]), w=12, h=9)
+    L.add(timeseries("Error ratio vs budget", [
+        target(f"slo:sli_error:ratio_rate5m{{{s}}}", "error ratio (5m)", "A"),
+        target(f"slo:error_budget:ratio{{{s}}}", "budget", "B"),
+    ], unit="percentunit", min_=0), w=24, h=8)
+
+    return dashboard("shop-slo", "SLOs & error budgets",
+                     "Multi-window, multi-burn-rate view of each SLO (Google SRE workbook).",
+                     L, [query_var("slo", "SLO", "label_values(slo:objective:ratio, slo)")], time_from="now-6h")
+
+
+# --------------------------------------------------------------------------
+# Telemetry pipeline health
+
+def pipeline_dashboard() -> dict[str, Any]:
+    L = Layout()
+    L.row("OpenTelemetry Collector")
+    for sig, name in (("spans", "Spans"), ("metric_points", "Metric points"), ("log_records", "Log records")):
+        L.add(timeseries(f"{name}: accepted / refused / failed", [
+            target(f"sum(rate(otelcol_receiver_accepted_{sig}_total[$__rate_interval]))", "accepted", "A"),
+            target(f"sum(rate(otelcol_receiver_refused_{sig}_total[$__rate_interval]))", "refused", "B"),
+            target(f"sum by (exporter) (rate(otelcol_exporter_send_failed_{sig}_total[$__rate_interval]))", "failed {{exporter}}", "C"),
+        ], unit="cps"), w=8)
+    L.add(timeseries("Exporter queue size", [target("max by (exporter) (otelcol_exporter_queue_size)", "{{exporter}}")]), w=12)
+    L.add(timeseries("Collector memory", [target("max(otelcol_process_memory_rss_bytes)", "rss")], unit="bytes"), w=12)
+
+    L.row("Backends")
+    L.add(timeseries("Scrape targets up", [target("up", "{{job}}")], min_=0, max_=1), w=12)
+    L.add(timeseries("Active series in Prometheus", [target("prometheus_tsdb_head_series", "series")]), w=12)
+    return dashboard("otel-pipeline", "Telemetry pipeline",
+                     "Is telemetry getting through? Collector receive/export rates, queues and backend health.",
+                     L, [])
+
+
+DASHBOARDS = {
+    "shop-overview.json": services_overview,
+    "slo.json": slo_dashboard,
+    "otel-pipeline.json": pipeline_dashboard,
+}
+
+
+def main(out_dir: str) -> None:
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    for name, build in DASHBOARDS.items():
+        (out / name).write_text(json.dumps(build(), indent=2, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1] if len(sys.argv) > 1 else "deploy/grafana/dashboards")

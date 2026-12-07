@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/baggage"
 )
 
 func TestSetupRequiresServiceName(t *testing.T) {
@@ -100,5 +101,33 @@ func TestViewsCoverSLOThreshold(t *testing.T) {
 	}
 	if len(Views()) == 0 {
 		t.Fatal("no views")
+	}
+}
+
+func TestNoopRecordsNothingButStillLogs(t *testing.T) {
+	var out bytes.Buffer
+	tel := Noop("svc", &out, slog.LevelInfo)
+	ctx, span := tel.Tracer.Start(context.Background(), "op")
+	if span.SpanContext().IsValid() || span.IsRecording() {
+		t.Error("noop tracer should not record spans")
+	}
+	span.End()
+	tel.Logger.InfoContext(ctx, "hello")
+	if !strings.Contains(out.String(), `"msg":"hello"`) || !strings.Contains(out.String(), `"service":"svc"`) {
+		t.Errorf("stdout = %q", out.String())
+	}
+	if err := tel.Shutdown(context.Background()); err != nil {
+		t.Errorf("shutdown: %v", err)
+	}
+}
+
+func TestForceSampled(t *testing.T) {
+	m, _ := baggage.NewMember(ForceSampleKey, "true")
+	b, _ := baggage.New(m)
+	if !ForceSampled(baggage.ContextWithBaggage(context.Background(), b)) {
+		t.Error("baggage debug.force_sample=true not detected")
+	}
+	if ForceSampled(context.Background()) {
+		t.Error("empty context reported as force-sampled")
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/mananbatraa/otel-observability-stack/internal/orders"
 	"github.com/mananbatraa/otel-observability-stack/internal/shop"
 	"github.com/mananbatraa/otel-observability-stack/internal/storefront"
+	"github.com/mananbatraa/otel-observability-stack/internal/telemetry"
 	"github.com/mananbatraa/otel-observability-stack/internal/telemetry/telemetrytest"
 )
 
@@ -52,55 +53,60 @@ func newStack(t *testing.T) *stack {
 	s.front = telemetrytest.New(t, "storefront", s.spans)
 	s.ord = telemetrytest.New(t, "orders", s.spans)
 	s.cat = telemetrytest.New(t, "catalog", s.spans)
+	s.frontURL, s.ordersURL, s.catalogURL, s.store = startServices(t, s.front.Telemetry, s.ord.Telemetry, s.cat.Telemetry, s.gateway)
+	return s
+}
 
+// startServices runs catalog, orders and storefront on loopback HTTP, each
+// with its own telemetry, and returns their base URLs and the stock store.
+func startServices(tb testing.TB, front, ord, cat *telemetry.Telemetry, gw orders.PaymentGateway) (frontURL, ordersURL, catalogURL string, store *catalog.Store) {
+	tb.Helper()
 	noFaults := func() *faults.Injector {
 		inj, err := faults.New(faults.Settings{})
 		if err != nil {
-			t.Fatal(err)
+			tb.Fatal(err)
 		}
 		return inj
 	}
 
-	s.store = catalog.NewStore([]shop.Product{
+	store = catalog.NewStore([]shop.Product{
 		{ID: "a", Name: "A", PriceCents: 1000, Stock: 10},
 		{ID: "b", Name: "B", PriceCents: 250, Stock: 1},
+		{ID: "bench", Name: "Benchmark", PriceCents: 100, Stock: 1 << 40},
 	})
-	catSrv := httpserver.New("catalog", s.cat.Telemetry)
-	catSvc, err := catalog.New(s.store, noFaults(), s.cat.Telemetry)
+	catSrv := httpserver.New("catalog", cat)
+	catSvc, err := catalog.New(store, noFaults(), cat)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	catSvc.Register(catSrv)
 	cts := httptest.NewServer(catSrv.Handler())
-	t.Cleanup(cts.Close)
-	s.catalogURL = cts.URL
+	tb.Cleanup(cts.Close)
 
-	ordSrv := httpserver.New("orders", s.ord.Telemetry)
+	ordSrv := httpserver.New("orders", ord)
 	ordSvc, err := orders.New(orders.NewRepo(),
-		&shop.Client{Service: "catalog", BaseURL: cts.URL, HTTP: httpserver.NewClient(s.ord.Telemetry, 5*time.Second)},
-		s.gateway, noFaults(), s.ord.Telemetry)
+		&shop.Client{Service: "catalog", BaseURL: cts.URL, HTTP: httpserver.NewClient(ord, 5*time.Second)},
+		gw, noFaults(), ord)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	ordSvc.Register(ordSrv)
 	ots := httptest.NewServer(ordSrv.Handler())
-	t.Cleanup(ots.Close)
-	s.ordersURL = ots.URL
+	tb.Cleanup(ots.Close)
 
-	frontSrv := httpserver.New("storefront", s.front.Telemetry)
-	client := httpserver.NewClient(s.front.Telemetry, 5*time.Second)
+	frontSrv := httpserver.New("storefront", front)
+	client := httpserver.NewClient(front, 5*time.Second)
 	frontSvc, err := storefront.New(
 		&shop.Client{Service: "catalog", BaseURL: cts.URL, HTTP: client},
 		&shop.Client{Service: "orders", BaseURL: ots.URL, HTTP: client},
-		noFaults(), s.front.Telemetry)
+		noFaults(), front)
 	if err != nil {
-		t.Fatal(err)
+		tb.Fatal(err)
 	}
 	frontSvc.Register(frontSrv)
 	fts := httptest.NewServer(frontSrv.Handler())
-	t.Cleanup(fts.Close)
-	s.frontURL = fts.URL
-	return s
+	tb.Cleanup(fts.Close)
+	return fts.URL, ots.URL, cts.URL, store
 }
 
 func post(t *testing.T, url string, body any) (*http.Response, []byte) {

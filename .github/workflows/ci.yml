@@ -33,6 +33,8 @@ jobs:
           version: latest
       - name: Test (race)
         run: go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
+      - name: Benchmarks compile and run (one iteration each)
+        run: go test -run '^$' -bench . -benchtime 1x ./...
       - name: Coverage summary
         run: go tool cover -func=coverage.out | tail -1
 

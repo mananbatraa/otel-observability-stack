@@ -24,6 +24,7 @@ import (
 	otellog "go.opentelemetry.io/otel/log"
 	lognoop "go.opentelemetry.io/otel/log/noop"
 	"go.opentelemetry.io/otel/metric"
+	metricnoop "go.opentelemetry.io/otel/metric/noop"
 	"go.opentelemetry.io/otel/propagation"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -31,6 +32,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
+	tracenoop "go.opentelemetry.io/otel/trace/noop"
 )
 
 // Exporter selects where telemetry goes.
@@ -228,5 +230,26 @@ func FromProviders(name string, tp *sdktrace.TracerProvider, mp *sdkmetric.Meter
 			propagation.TraceContext{}, propagation.Baggage{},
 		),
 		shutdowns: []func(context.Context) error{tp.Shutdown, mp.Shutdown, lp.Shutdown},
+	}
+}
+
+// Noop returns a Telemetry with no-op OpenTelemetry providers: no spans,
+// metrics or OTLP logs are produced, but JSON logs are still written to
+// stdout. It is the "uninstrumented" baseline for overhead benchmarks.
+func Noop(name string, stdout io.Writer, level slog.Level) *Telemetry {
+	scope := "github.com/mananbatraa/otel-observability-stack/" + name
+	tp := tracenoop.NewTracerProvider()
+	mp := metricnoop.NewMeterProvider()
+	lp := lognoop.NewLoggerProvider()
+	return &Telemetry{
+		Tracer:         tp.Tracer(scope),
+		Meter:          mp.Meter(scope),
+		Logger:         NewLogger(stdout, level).With("service", name),
+		TracerProvider: tp,
+		MeterProvider:  mp,
+		LoggerProvider: lp,
+		Propagator: propagation.NewCompositeTextMapPropagator(
+			propagation.TraceContext{}, propagation.Baggage{},
+		),
 	}
 }

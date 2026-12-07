@@ -5,9 +5,11 @@ package telemetrytest
 import (
 	"bytes"
 	"context"
+	"io"
 	"log/slog"
 	"sync"
 	"testing"
+	"time"
 
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
@@ -82,10 +84,14 @@ func Find(rm metricdata.ResourceMetrics, name string) (metricdata.Metrics, bool)
 type LogExporter struct {
 	mu      sync.Mutex
 	records []sdklog.Record
+	discard bool
 }
 
 // Export implements sdklog.Exporter.
 func (e *LogExporter) Export(_ context.Context, rs []sdklog.Record) error {
+	if e.discard {
+		return nil
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for _, r := range rs {
@@ -125,3 +131,35 @@ func (s *SyncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// NewDiscarding returns a Telemetry with the production SDK pipeline shape
+// (batch span processor, periodic metric reader, batch log processor) whose
+// exporters drop everything. It measures what instrumentation costs a
+// request without measuring a network exporter.
+func NewDiscarding(tb testing.TB, name string, stdout io.Writer) *telemetry.Telemetry {
+	tb.Helper()
+	res := resource.NewSchemaless(semconv.ServiceName(name))
+	tp := sdktrace.NewTracerProvider(sdktrace.WithResource(res),
+		sdktrace.WithBatcher(tracetest.NewNoopExporter()))
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithResource(res), sdkmetric.WithView(telemetry.Views()...),
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(discardMetrics{}, sdkmetric.WithInterval(10*time.Second))))
+	lp := sdklog.NewLoggerProvider(sdklog.WithResource(res),
+		sdklog.WithProcessor(sdklog.NewBatchProcessor(&LogExporter{discard: true})))
+	tel := telemetry.FromProviders(name, tp, mp, lp, stdout, slog.LevelInfo)
+	tb.Cleanup(func() { _ = tel.Shutdown(context.Background()) })
+	return tel
+}
+
+// discardMetrics is a metric exporter that drops every batch.
+type discardMetrics struct{}
+
+func (discardMetrics) Temporality(k sdkmetric.InstrumentKind) metricdata.Temporality {
+	return sdkmetric.DefaultTemporalitySelector(k)
+}
+
+func (discardMetrics) Aggregation(k sdkmetric.InstrumentKind) sdkmetric.Aggregation {
+	return sdkmetric.DefaultAggregationSelector(k)
+}
+func (discardMetrics) Export(context.Context, *metricdata.ResourceMetrics) error { return nil }
+func (discardMetrics) ForceFlush(context.Context) error                          { return nil }
+func (discardMetrics) Shutdown(context.Context) error                            { return nil }

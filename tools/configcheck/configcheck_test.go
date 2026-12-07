@@ -336,10 +336,11 @@ func TestCollectorConfigWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, sig := range []string{"traces", "metrics", "logs"} {
-		p, ok := cfg.Service.Pipelines[sig]
-		if !ok {
+		if _, ok := cfg.Service.Pipelines[sig]; !ok {
 			t.Fatalf("no %s pipeline", sig)
 		}
+	}
+	for sig, p := range cfg.Service.Pipelines {
 		if len(p.Processors) == 0 || p.Processors[0] != "memory_limiter" {
 			t.Errorf("%s: memory_limiter must be the first processor, got %v", sig, p.Processors)
 		}
@@ -380,6 +381,74 @@ func TestCollectorConfigWiring(t *testing.T) {
 		}
 		if !in || !out {
 			t.Errorf("connector %q is not wired both ways (receiver=%v exporter=%v)", c, in, out)
+		}
+	}
+}
+
+// TestTailSamplingKeepsMetricsComplete guards the trace pipeline order:
+// spanmetrics and servicegraph must see every span (they feed the SLO
+// rules), so no pipeline may both tail-sample and feed those connectors,
+// and Tempo must only receive spans that went through tail sampling.
+func TestTailSamplingKeepsMetricsComplete(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join(root, "deploy/otel-collector/config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg struct {
+		Processors map[string]struct {
+			Policies []struct {
+				Name string `yaml:"name"`
+				Type string `yaml:"type"`
+			} `yaml:"policies"`
+		} `yaml:"processors"`
+		Service struct {
+			Pipelines map[string]struct {
+				Receivers  []string `yaml:"receivers"`
+				Processors []string `yaml:"processors"`
+				Exporters  []string `yaml:"exporters"`
+			} `yaml:"pipelines"`
+		} `yaml:"service"`
+	}
+	if err := yaml.Unmarshal(b, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	has := func(xs []string, prefix string) bool {
+		for _, x := range xs {
+			if x == prefix || strings.HasPrefix(x, prefix+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	sampledToTempo := false
+	for name, p := range cfg.Service.Pipelines {
+		sampled := has(p.Processors, "tail_sampling")
+		if sampled && (has(p.Exporters, "spanmetrics") || has(p.Exporters, "servicegraph")) {
+			t.Errorf("pipeline %s tail-samples before spanmetrics/servicegraph: RED metrics would undercount", name)
+		}
+		if has(p.Exporters, "otlp/tempo") {
+			if !sampled {
+				t.Errorf("pipeline %s exports to Tempo without tail sampling", name)
+			}
+			sampledToTempo = true
+		}
+	}
+	if !sampledToTempo {
+		t.Fatal("no pipeline exports sampled traces to Tempo")
+	}
+	ts, ok := cfg.Processors["tail_sampling"]
+	if !ok {
+		t.Fatal("tail_sampling processor not configured")
+	}
+	types := map[string]bool{}
+	for _, pol := range ts.Policies {
+		types[pol.Type] = true
+	}
+	// Errors and SLO-violating latency must always be kept, whatever the
+	// baseline percentage, or exemplars and alerts link to missing traces.
+	for _, want := range []string{"status_code", "latency", "boolean_attribute", "probabilistic"} {
+		if !types[want] {
+			t.Errorf("tail_sampling has no %s policy", want)
 		}
 	}
 }

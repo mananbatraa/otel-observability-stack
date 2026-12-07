@@ -1,12 +1,16 @@
 # OpenTelemetry Collector (contrib) pipeline for the demo stack.
 #
-#   services --OTLP--> collector --+--> Tempo        (traces, OTLP/gRPC)
+#   services --OTLP--> collector --+--> spanmetrics / servicegraph (100% of spans)
+#                                   |      +--> :8889  (metrics, scraped by Prometheus)
+#                                   +--> tail_sampling --> Tempo (traces, OTLP/gRPC)
 #                                   +--> Loki         (logs, native OTLP/HTTP)
-#                                   +--> :8889        (metrics, scraped by Prometheus)
 #
 # The spanmetrics and servicegraph connectors turn traces into RED metrics
 # and the service-graph edges Grafana draws, so no separate metrics
-# generator is needed in Tempo.
+# generator is needed in Tempo. They sit *before* tail sampling, so the
+# metrics count every request while Tempo only stores the traces worth
+# keeping: the `traces` pipeline hands spans to the `traces/sampled`
+# pipeline through the forward connector.
 extensions:
   health_check:
     endpoint: 0.0.0.0:13133
@@ -35,7 +39,44 @@ processors:
       span:
         - 'attributes["url.path"] == "/healthz" or attributes["url.path"] == "/readyz"'
 
+  # Tail-based sampling: decide per trace once all its spans have arrived.
+  # Policies are OR-ed: a trace is kept if any policy says so.
+  # The collector must see every span of a trace, so run a single replica
+  # (or put a loadbalancing exporter keyed on trace ID in front).
+  tail_sampling:
+    decision_wait: 10s
+    num_traces: 50000
+    expected_new_traces_per_sec: 100
+    decision_cache:
+      sampled_cache_size: 100000
+      non_sampled_cache_size: 100000
+    policies:
+      # Every failed request (any span with status ERROR).
+      - name: errors
+        type: status_code
+        status_code:
+          status_codes: [ERROR]
+      # Every trace slower than the 300ms checkout latency SLO threshold.
+      - name: slow
+        type: latency
+        latency:
+          threshold_ms: 300
+      # On-demand tracing: requests sent with W3C baggage
+      # debug.force_sample=true (the services copy it onto their spans).
+      - name: force-sample
+        type: boolean_attribute
+        boolean_attribute:
+          key: debug.force_sample
+          value: true
+      # A uniform baseline of everything else, for "what does normal look like".
+      - name: baseline
+        type: probabilistic
+        probabilistic:
+          sampling_percentage: ${env:TAIL_SAMPLING_PERCENT:-10}
+
 connectors:
+  # Hands spans from the full `traces` pipeline to `traces/sampled`.
+  forward/sampling:
   spanmetrics:
     histogram:
       explicit:
@@ -87,7 +128,11 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, filter/probes, batch]
-      exporters: [otlp/tempo, spanmetrics, servicegraph]
+      exporters: [spanmetrics, servicegraph, forward/sampling]
+    traces/sampled:
+      receivers: [forward/sampling]
+      processors: [memory_limiter, tail_sampling, batch]
+      exporters: [otlp/tempo]
     metrics:
       receivers: [otlp, spanmetrics, servicegraph]
       processors: [memory_limiter, batch]

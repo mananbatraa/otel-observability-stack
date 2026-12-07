@@ -1,4 +1,7 @@
 {{- if .Values.collector.enabled }}
+{{- if gt (int .Values.collector.replicas) 1 }}
+{{- fail "collector.replicas > 1 splits traces across tail samplers; add a loadbalancing exporter tier first" }}
+{{- end }}
 {{- $ctx := dict "root" . "component" "otel-collector" }}
 apiVersion: v1
 kind: ConfigMap
@@ -42,6 +45,8 @@ spec:
               value: {{ .Values.collector.tempoEndpoint | quote }}
             - name: LOKI_OTLP_ENDPOINT
               value: {{ .Values.collector.lokiEndpoint | quote }}
+            - name: TAIL_SAMPLING_PERCENT
+              value: {{ .Values.collector.tailSamplingPercent | quote }}
             - name: GOMEMLIMIT
               value: "400MiB"
           ports:

@@ -239,6 +239,35 @@ func TestBaggageCarriesCustomerTierDownstream(t *testing.T) {
 	}
 }
 
+// TestForceSampleBaggageReachesEveryService: a client that sends baggage
+// debug.force_sample=true gets the flag on every service's server span, so
+// the collector's tail sampler keeps the whole trace.
+func TestForceSampleBaggageReachesEveryService(t *testing.T) {
+	s := newStack(t)
+	b, _ := json.Marshal(shop.OrderRequest{CustomerID: "cust-0001", Items: []shop.Item{{ProductID: "a", Quantity: 1}}})
+	req, _ := http.NewRequest(http.MethodPost, s.frontURL+"/api/checkout", bytes.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Baggage", "debug.force_sample=true")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	spans := waitSpans(t, s.spans, 7)
+	for _, sp := range []sdktrace.ReadOnlySpan{
+		findSpan(t, spans, "storefront", "POST /api/checkout", trace.SpanKindServer),
+		findSpan(t, spans, "orders", "POST /orders", trace.SpanKindServer),
+		findSpan(t, spans, "catalog", "POST /reservations", trace.SpanKindServer),
+	} {
+		if v, ok := attr(sp, "debug.force_sample"); !ok || !v.AsBool() {
+			t.Errorf("%s %s: debug.force_sample = %v (%v), want true", service(sp), sp.Name(), v.AsBool(), ok)
+		}
+	}
+}
+
 func TestPaymentDeclineReleasesReservedStock(t *testing.T) {
 	s := newStack(t)
 	s.gateway.decline = true

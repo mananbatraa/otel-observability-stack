@@ -62,7 +62,12 @@ collector:
   image:
     repository: otel/opentelemetry-collector-contrib
     tag: "0.141.0"
+  # Tail sampling needs every span of a trace on one collector, so the
+  # chart refuses replicas > 1 (scale out behind a loadbalancing exporter).
   replicas: 1
+  # Share of ordinary traces Tempo keeps; errors, traces slower than the
+  # latency SLO and force-sampled requests are always kept.
+  tailSamplingPercent: 10
   # Backends the collector exports to.
   tempoEndpoint: tempo.observability.svc.cluster.local:4317
   lokiEndpoint: http://loki.observability.svc.cluster.local:3100/otlp

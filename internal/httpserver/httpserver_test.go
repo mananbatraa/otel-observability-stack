@@ -141,3 +141,49 @@ func TestRunReportsListenError(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestForceSampleBaggageMarksServerSpan(t *testing.T) {
+	h := telemetrytest.New(t, "svc", nil)
+	s := httpserver.New("svc", h.Telemetry)
+	s.Handle("GET /x", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	ts := httptest.NewServer(s.Handler())
+	defer ts.Close()
+
+	cases := []struct {
+		baggage string
+		want    bool
+	}{
+		{"debug.force_sample=true", true},
+		{"customer.tier=premium,debug.force_sample=true", true},
+		{"debug.force_sample=false", false},
+		{"", false},
+		{"not a valid baggage header", false},
+	}
+	for _, c := range cases {
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/x", nil)
+		if c.baggage != "" {
+			req.Header.Set("Baggage", c.baggage)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	time.Sleep(10 * time.Millisecond)
+	spans := h.Spans.Ended()
+	if len(spans) != len(cases) {
+		t.Fatalf("got %d spans, want %d", len(spans), len(cases))
+	}
+	for i, c := range cases {
+		got := false
+		for _, kv := range spans[i].Attributes() {
+			if string(kv.Key) == "debug.force_sample" && kv.Value.AsBool() {
+				got = true
+			}
+		}
+		if got != c.want {
+			t.Errorf("baggage %q: debug.force_sample attribute = %v, want %v", c.baggage, got, c.want)
+		}
+	}
+}

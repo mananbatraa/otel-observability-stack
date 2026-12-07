@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
 	"go.opentelemetry.io/otel/trace"
 
@@ -59,7 +60,7 @@ func (s *Server) SetReady(ready bool) { s.ready.Store(ready) }
 
 // Handler returns the instrumented root handler.
 func (s *Server) Handler() http.Handler {
-	inner := otelhttp.RouteMiddleware(recoverer(s.mux))
+	inner := otelhttp.RouteMiddleware(forceSample(recoverer(s.mux)))
 	return otelhttp.NewHandler(inner, s.name,
 		otelhttp.WithRouteTracking(),
 		otelhttp.WithTracerProvider(s.tel.TracerProvider),
@@ -80,6 +81,20 @@ func SpanName(_ string, r *http.Request) string {
 		return r.Method + " " + r.Pattern
 	}
 	return r.Method
+}
+
+// forceSample copies the W3C baggage member debug.force_sample=true onto
+// the server span as a boolean attribute. Baggage travels with the request
+// through every service, so each service's span carries the flag and the
+// collector's tail sampler keeps the whole trace (policy "force-sample").
+// Send `baggage: debug.force_sample=true` to trace one request on demand.
+func forceSample(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if telemetry.ForceSampled(r.Context()) {
+			trace.SpanFromContext(r.Context()).SetAttributes(attribute.Bool(telemetry.ForceSampleKey, true))
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // IsProbe reports whether path is a health/readiness probe.

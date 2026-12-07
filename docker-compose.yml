@@ -59,6 +59,7 @@ services:
     environment:
       TEMPO_OTLP_ENDPOINT: tempo:4317
       LOKI_OTLP_ENDPOINT: http://loki:3100/otlp
+      TAIL_SAMPLING_PERCENT: ${TAIL_SAMPLING_PERCENT:-10}
     volumes:
       - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     ports: ["4317:4317", "4318:4318", "13133:13133"]

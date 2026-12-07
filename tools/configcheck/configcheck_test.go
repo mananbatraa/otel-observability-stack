@@ -296,6 +296,10 @@ func TestDashboards(t *testing.T) {
 					continue
 				}
 				queries++
+				// Operator endpoints must not count as user traffic.
+				if strings.Contains(tg.Expr, "http_server_request_duration") && !strings.Contains(tg.Expr, `http_route!~"/admin/.*"`) {
+					t.Errorf("%s: server RED query does not exclude /admin routes: %s", where, tg.Expr)
+				}
 				e := parseExpr(t, where, dashboardVars.Replace(tg.Expr))
 				if e != nil {
 					checkKnown(t, where, e)

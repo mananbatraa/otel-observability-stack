@@ -108,3 +108,32 @@ tests:
               summary: "Collector receiver otlp is refusing data"
               description: "The memory limiter or a full queue is rejecting incoming telemetry; services are losing spans/metrics/logs."
               runbook_url: docs/runbooks.md#otel-collector-refusing-data
+
+  - name: tail sampler dropping traces early
+    interval: 1m
+    input_series:
+      - series: 'otelcol_processor_tail_sampling_sampling_trace_dropped_too_early_total{processor="tail_sampling"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OTelCollectorTailSamplingDroppedEarly
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: OTelCollectorTailSamplingDroppedEarly
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Tail sampler is dropping traces before deciding"
+              description: "1 traces/s are evicted before a sampling decision; raise num_traces or lower decision_wait."
+              runbook_url: docs/runbooks.md#otel-collector-tail-sampling-dropped-early
+
+  - name: tail sampler healthy
+    interval: 1m
+    input_series:
+      - series: 'otelcol_processor_tail_sampling_sampling_trace_dropped_too_early_total{processor="tail_sampling"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: OTelCollectorTailSamplingDroppedEarly
+        exp_alerts: []

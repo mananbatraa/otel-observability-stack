@@ -88,6 +88,23 @@ almost always because the `memory_limiter` is over its limit. Services are
 losing telemetry right now.
 
 1. **Telemetry pipeline** -> *Collector memory* and *refused*.
-2. Scale the collector out (more replicas behind the Service) or raise its
-   memory limit together with `GOMEMLIMIT`.
+2. Raise the collector's memory limit together with `GOMEMLIMIT`. Scaling
+   out needs a two-tier setup (a `loadbalancing` exporter routing by trace
+   ID in front of the tail samplers), because tail sampling only works when
+   one collector sees every span of a trace.
 3. Reduce load: lower `TRACE_SAMPLE_RATIO` on the services.
+
+## otel-collector-tail-sampling-dropped-early
+
+`OTelCollectorTailSamplingDroppedEarly` (ticket): the `tail_sampling`
+processor holds at most `num_traces` traces in memory while it waits
+`decision_wait` for their spans. When traffic exceeds
+`num_traces / decision_wait` new traces per second, the oldest traces are
+evicted before a decision and are lost, errors included.
+
+1. **Telemetry pipeline** -> *Tail sampling* row: *Traces held in memory*
+   at its ceiling and *dropped before decision* above zero confirm it.
+2. Raise `num_traces` (memory grows roughly linearly) or shorten
+   `decision_wait` if traces finish well inside it (check p99 latency).
+3. If the collector is also near its memory limit, scale out with a
+   trace-ID-aware `loadbalancing` exporter tier.

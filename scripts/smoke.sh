@@ -44,7 +44,10 @@ done
 # --- one checkout -> one trace across all services ----------------------
 order=""
 for _ in $(seq 1 10); do
+  # The collector tail-samples traces; baggage debug.force_sample=true asks
+  # it to keep this one whatever the baseline percentage.
   order=$(curl -sS -X POST "$STOREFRONT/api/checkout" -H 'Content-Type: application/json' \
+    -H 'baggage: debug.force_sample=true' \
     -d '{"customer_id":"smoke-test","items":[{"product_id":"sku-filter","quantity":1}]}') || true
   if echo "$order" | grep -q '"status":"placed"'; then break; fi
   sleep 1   # a random payment decline is possible; try again
@@ -66,7 +69,7 @@ for b in d.get("batches") or d.get("resourceSpans") or []:
 print(" ".join(sorted(names)))'
 }
 has_all_services() { [[ "$(trace_services)" == *catalog*orders*storefront* ]]; }
-retry "trace $trace_id in Tempo spans storefront, orders and catalog" has_all_services
+retry "force-sampled trace $trace_id in Tempo spans storefront, orders and catalog" has_all_services
 
 loki_has_trace() {
   curl -fsS -G "$LOKI/loki/api/v1/query_range" \
@@ -101,10 +104,21 @@ for _ in $(seq 1 20); do
   curl -s -o /dev/null -X POST "$STOREFRONT/api/checkout" -H 'Content-Type: application/json' \
     -d '{"customer_id":"smoke-fault","items":[{"product_id":"sku-mug","quantity":1}]}'
 done
-status=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$STOREFRONT/api/checkout" -H 'Content-Type: application/json' \
+fault_body=$(mktemp)
+status=$(curl -s -o "$fault_body" -w '%{http_code}' -X POST "$STOREFRONT/api/checkout" -H 'Content-Type: application/json' \
   -d '{"customer_id":"smoke-fault","items":[{"product_id":"sku-mug","quantity":1}]}')
 [[ "$status" == 502 ]] || fail "expected 502 with catalog faults, got $status"
 pass "catalog fault surfaces as 502 at the storefront"
+# Error traces are always kept by the tail sampler (policy "errors"), with
+# no force flag: the trace ID from the 502 body must resolve in Tempo.
+trace_id=$(json 'd["trace_id"]' <"$fault_body")
+rm -f -- "$fault_body"
+has_trace() { curl -fsS -o /dev/null "$TEMPO/api/traces/$trace_id"; }
+retry "unforced error trace $trace_id was kept by the tail sampler" has_trace
+retry "tail sampler reports kept and dropped traces" prom_has \
+  'sum by (sampled) (otelcol_processor_tail_sampling_global_count_traces_sampled_total) > 0'
+retry "tail sampler kept traces by the errors policy" prom_has \
+  'otelcol_processor_tail_sampling_count_traces_sampled_total{policy="errors",sampled="true"} > 0' 
 retry "5xx responses reach Prometheus" prom_has 'http_server_request_duration_seconds_count{service_name="storefront",http_response_status_code="502"} > 0'
 retry "availability SLI reports errors" prom_has 'slo:sli_error:ratio_rate5m{slo="storefront-availability"} > 0'
 curl -fsS -X PUT localhost:8082/admin/faults -d '{"error_rate":0}' >/dev/null

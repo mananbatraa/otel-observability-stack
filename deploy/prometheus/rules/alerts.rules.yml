@@ -72,3 +72,16 @@ groups:
           summary: "Collector receiver {{ $labels.receiver }} is refusing data"
           description: "The memory limiter or a full queue is rejecting incoming telemetry; services are losing spans/metrics/logs."
           runbook_url: docs/runbooks.md#otel-collector-refusing-data
+
+      - alert: OTelCollectorTailSamplingDroppedEarly
+        # The tail sampler evicts traces from memory before their decision
+        # when num_traces is too small for (traces/s x decision_wait).
+        # Those traces are lost even if they were errors.
+        expr: sum(rate(otelcol_processor_tail_sampling_sampling_trace_dropped_too_early_total[10m])) > 0
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Tail sampler is dropping traces before deciding"
+          description: "{{ $value | humanize }} traces/s are evicted before a sampling decision; raise num_traces or lower decision_wait."
+          runbook_url: docs/runbooks.md#otel-collector-tail-sampling-dropped-early

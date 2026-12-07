@@ -142,27 +142,30 @@ def query_var(name: str, label: str, query: str, multi: bool = False, include_al
 
 def services_overview() -> dict[str, Any]:
     sel = 'service_name="$service"'
+    # Operator endpoints (/admin/faults) are not user traffic: keep them out
+    # of the RED panels, as the SLOs do.
+    red = sel + ',http_route!~"/admin/.*"'
     L = Layout()
     L.row("Requests (RED)")
     L.add(timeseries("Request rate by route", [target(
-        f"sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))",
+        f"sum by (http_route) (rate(http_server_request_duration_seconds_count{{{red}}}[$__rate_interval]))",
         "{{http_route}}")], unit="reqps", desc="Server requests per second, by matched route."), w=8)
     L.add(timeseries("Error ratio (5xx) by route", [target(
-        f'(sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel},http_response_status_code=~"5.."}}[$__rate_interval])) or (0 * sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))))'
-        f" / sum by (http_route) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))",
+        f'(sum by (http_route) (rate(http_server_request_duration_seconds_count{{{red},http_response_status_code=~"5.."}}[$__rate_interval])) or (0 * sum by (http_route) (rate(http_server_request_duration_seconds_count{{{red}}}[$__rate_interval]))))'
+        f" / sum by (http_route) (rate(http_server_request_duration_seconds_count{{{red}}}[$__rate_interval]))",
         "{{http_route}}")], unit="percentunit", min_=0, thresholds=[(0.005, "orange"), (0.05, "red")],
         desc="Share of requests answered with a 5xx. The dashed line is the 0.5% availability budget."), w=8)
     L.add(timeseries("Responses by status code", [target(
-        f"sum by (http_response_status_code) (rate(http_server_request_duration_seconds_count{{{sel}}}[$__rate_interval]))",
+        f"sum by (http_response_status_code) (rate(http_server_request_duration_seconds_count{{{red}}}[$__rate_interval]))",
         "{{http_response_status_code}}")], unit="reqps", stack=True), w=8)
     L.add(timeseries("Latency p50 / p95 / p99 (exemplars link to traces)", [
-        target(f"histogram_quantile(0.50, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))", "p50", "A"),
-        target(f"histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))", "p95", "B", exemplar=True),
-        target(f"histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))", "p99", "C"),
+        target(f"histogram_quantile(0.50, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))", "p50", "A"),
+        target(f"histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))", "p95", "B", exemplar=True),
+        target(f"histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))", "p99", "C"),
     ], unit="s", thresholds=[(0.3, "red")],
         desc="Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. Dashed line: 300ms checkout SLO."), w=12)
     L.add(timeseries("p95 latency by route", [target(
-        f"histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))",
+        f"histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))",
         "{{http_route}}")], unit="s"), w=12)
 
     L.row("Dependencies")
@@ -170,9 +173,16 @@ def services_overview() -> dict[str, Any]:
         f"histogram_quantile(0.95, sum by (le, server_address) (rate(http_client_request_duration_seconds_bucket{{{sel}}}[$__rate_interval])))",
         "{{server_address}}")], unit="s", desc="Latency this service sees when calling others (client spans)."), w=12)
     L.add(timeseries("Service graph: request rate per edge", [target(
-        "sum by (client, server) (rate(traces_service_graph_request_total[$__rate_interval]))",
+        "sum by (client, server) (rate(traces_service_graph_request_total[2m]))",
         "{{client}} → {{server}}")], unit="reqps",
-        desc="Edges derived from traces by the collector's servicegraph connector."), w=12)
+        desc="Edges derived from 100% of traces by the collector's servicegraph connector "
+             "(before tail sampling). A fixed 2m window smooths the connector's periodic flushes."), w=12)
+    L.add({
+        "type": "nodeGraph", "title": "Service map (from traces)", "datasource": TEMPO,
+        "description": "Tempo's service map, drawn from the traces_service_graph_* metrics in Prometheus.",
+        "targets": [{"datasource": TEMPO, "refId": "A", "queryType": "serviceMap"}],
+        "options": {},
+    }, w=24, h=10)
 
     L.row("Business")
     L.add(timeseries("Orders by outcome", [target(
@@ -275,6 +285,26 @@ def pipeline_dashboard() -> dict[str, Any]:
         ], unit="cps"), w=8)
     L.add(timeseries("Exporter queue size", [target("max by (exporter) (otelcol_exporter_queue_size)", "{{exporter}}")]), w=12)
     L.add(timeseries("Collector memory", [target("max(otelcol_process_memory_rss_bytes)", "rss")], unit="bytes"), w=12)
+
+    L.row("Tail sampling (what Tempo keeps)")
+    L.add(stat("Share of spans stored in Tempo",
+               'sum(rate(otelcol_exporter_sent_spans_total{exporter="otlp/tempo"}[5m]))'
+               ' / clamp_min(sum(rate(otelcol_receiver_accepted_spans_total{receiver="otlp"}[5m])), 1e-9)',
+               "percentunit", decimals=1,
+               desc="Spans exported to Tempo / spans received. Metrics are computed from all of them."), w=6, h=8)
+    L.add(timeseries("Trace decisions: kept vs dropped", [target(
+        "sum by (sampled) (rate(otelcol_processor_tail_sampling_global_count_traces_sampled_total[$__rate_interval]))",
+        "sampled={{sampled}}")], unit="cps", stack=True,
+        desc="One decision per trace, decision_wait after its first span."), w=9, h=8)
+    L.add(timeseries("Traces kept by policy", [target(
+        'sum by (policy) (rate(otelcol_processor_tail_sampling_count_traces_sampled_total{sampled="true"}[$__rate_interval]))',
+        "{{policy}}")], unit="cps",
+        desc="A trace can match several policies (an error that is also slow counts for both)."), w=9, h=8)
+    L.add(timeseries("Traces held in memory / dropped before decision", [
+        target("sum(otelcol_processor_tail_sampling_sampling_traces_on_memory)", "in memory", "A"),
+        target("sum(rate(otelcol_processor_tail_sampling_sampling_trace_dropped_too_early_total[$__rate_interval]))",
+               "dropped early /s", "B"),
+    ], desc="In-memory traces near num_traces, or any early drops, mean the sampler is undersized."), w=24)
 
     L.row("Backends")
     L.add(timeseries("Scrape targets up", [target("up", "{{job}}")], min_=0, max_=1), w=12)

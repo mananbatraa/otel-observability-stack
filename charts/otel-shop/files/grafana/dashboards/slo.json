@@ -126,7 +126,7 @@
         },
         "colorMode": "background",
         "graphMode": "none",
-        "textMode": "value_and_name"
+        "textMode": "value"
       },
       "id": 2,
       "gridPos": {
@@ -191,7 +191,7 @@
         },
         "colorMode": "background",
         "graphMode": "none",
-        "textMode": "value_and_name"
+        "textMode": "value"
       },
       "id": 3,
       "gridPos": {
@@ -256,7 +256,7 @@
         },
         "colorMode": "background",
         "graphMode": "none",
-        "textMode": "value_and_name"
+        "textMode": "value"
       },
       "id": 4,
       "gridPos": {
@@ -321,7 +321,7 @@
         },
         "colorMode": "background",
         "graphMode": "none",
-        "textMode": "value_and_name"
+        "textMode": "value"
       },
       "id": 5,
       "gridPos": {

@@ -106,7 +106,7 @@ def stat(title: str, expr: str, unit: str = "short", desc: str = "",
         "targets": [target(expr, instant=True)],
         "fieldConfig": {"defaults": defaults, "overrides": []},
         "options": {"reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": False},
-                    "colorMode": "background", "graphMode": "none", "textMode": "value_and_name"},
+                    "colorMode": "background", "graphMode": "none", "textMode": "value"},
     }
 
 

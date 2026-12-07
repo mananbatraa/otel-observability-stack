@@ -62,7 +62,6 @@ data:
     extensions:
       health_check:
         endpoint: 0.0.0.0:13133
-    
     receivers:
       otlp:
         protocols:
@@ -70,7 +69,6 @@ data:
             endpoint: 0.0.0.0:4317
           http:
             endpoint: 0.0.0.0:4318
-    
     processors:
       # Refuse data before the process runs out of memory; must be first.
       memory_limiter:
@@ -86,7 +84,6 @@ data:
         traces:
           span:
             - 'attributes["url.path"] == "/healthz" or attributes["url.path"] == "/readyz"'
-    
     connectors:
       spanmetrics:
         histogram:
@@ -102,7 +99,6 @@ data:
         store:
           ttl: 5s
           max_items: 10000
-    
     exporters:
       otlp/tempo:
         endpoint: ${env:TEMPO_OTLP_ENDPOINT}
@@ -124,7 +120,6 @@ data:
         metric_expiration: 2m
       debug:
         verbosity: basic
-    
     service:
       extensions: [health_check]
       telemetry:
@@ -1957,7 +1952,7 @@ data:
             },
             "colorMode": "background",
             "graphMode": "none",
-            "textMode": "value_and_name"
+            "textMode": "value"
           },
           "id": 2,
           "gridPos": {
@@ -2022,7 +2017,7 @@ data:
             },
             "colorMode": "background",
             "graphMode": "none",
-            "textMode": "value_and_name"
+            "textMode": "value"
           },
           "id": 3,
           "gridPos": {
@@ -2087,7 +2082,7 @@ data:
             },
             "colorMode": "background",
             "graphMode": "none",
-            "textMode": "value_and_name"
+            "textMode": "value"
           },
           "id": 4,
           "gridPos": {
@@ -2152,7 +2147,7 @@ data:
             },
             "colorMode": "background",
             "graphMode": "none",
-            "textMode": "value_and_name"
+            "textMode": "value"
           },
           "id": 5,
           "gridPos": {

@@ -1,0 +1,234 @@
+# otel-observability-stack
+
+[![CI](https://github.com/mananbatraa/otel-observability-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/mananbatraa/otel-observability-stack/actions/workflows/ci.yml)
+
+A small shop built from three Go microservices, instrumented end to end
+with **OpenTelemetry** (traces, metrics, logs, context and baggage
+propagation), shipped through an **OTel Collector** into **Tempo**,
+**Loki** and **Prometheus**, and explored in **Grafana** with provisioned
+dashboards. Alerting is built on **SLOs with multi-window, multi-burn-rate
+alerts**, every alert has a runbook, and every piece of configuration is
+tested in CI. It runs with one `docker compose up`, or on Kubernetes from
+the Helm chart.
+
+![Service overview dashboard](docs/images/shop-overview.png)
+
+## What it shows
+
+- **One trace per request across services.** W3C `traceparent` crosses
+  every HTTP hop; a checkout is one trace from the load generator through
+  storefront, orders and catalog, including internal spans for the order
+  workflow and the payment call.
+- **Baggage.** The storefront puts `customer.tier` in W3C baggage; orders
+  reads it and labels spans and business metrics with it.
+- **Logs joined to traces.** `slog` writes JSON to stdout *and* ships the
+  same record over OTLP with trace and span IDs. Loki stores `trace_id` as
+  structured metadata, and Grafana links each log line to its trace.
+- **Metrics with exemplars.** Histograms carry trace IDs; click a dot on a
+  latency graph to open the slow trace.
+- **Traces turned into metrics.** The collector's `spanmetrics` and
+  `servicegraph` connectors produce RED metrics and service-graph edges.
+- **SLOs, not thresholds.** Two SLOs (availability, checkout latency) with
+  page and ticket alerts following the Google SRE workbook, Alertmanager
+  routing and inhibition, and runbooks.
+- **Failure on demand.** `PUT /admin/faults` injects errors or latency
+  into any service so you can watch the burn-rate alerts fire.
+- **Everything is tested.** Go tests assert on the spans, metrics and logs
+  the services emit; promtool unit-tests the alerts; a Go test parses
+  every PromQL query in rules and dashboards; CI boots the whole stack and
+  follows one checkout through Tempo, Loki and Prometheus.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph shop["Go services (OTel SDK)"]
+    LG[loadgen] -->|HTTP + traceparent + baggage| SF[storefront :8080]
+    SF --> OR[orders :8081]
+    SF --> CA[catalog :8082]
+    OR -->|reserve / release stock| CA
+    OR -.->|payment.charge span| PAY[(simulated gateway)]
+  end
+
+  LG & SF & OR & CA -->|OTLP/gRPC: traces, metrics, logs| COL
+
+  subgraph COL["OTel Collector"]
+    direction TB
+    R[otlp receiver] --> P[memory_limiter -> batch]
+    P --> SM[spanmetrics + servicegraph connectors]
+  end
+
+  COL -->|OTLP traces| TEMPO[Tempo]
+  COL -->|OTLP logs| LOKI[Loki]
+  COL -->|":8889 metrics + exemplars"| PROM[Prometheus]
+  PROM -->|SLO + symptom alerts| AM[Alertmanager]
+  TEMPO & LOKI & PROM & AM --> G[Grafana]
+```
+
+| Service | Does | Telemetry of note |
+| --- | --- | --- |
+| `storefront` | Public API: `GET /api/products`, `POST /api/checkout`, `GET /api/orders/{id}` | sets `customer.tier` baggage, `shop.checkout.duration` |
+| `orders` | Reserve stock, charge payment, release stock if payment is declined | `orders.place` and `payment.charge` spans, `shop.orders{outcome}`, `shop.order.value`, structured logs |
+| `catalog` | Products and all-or-nothing stock reservations | `catalog.reserve` span, `shop.catalog.stock` gauge, `shop.catalog.reservations{result}` |
+| `loadgen` | Open-loop traffic at a fixed arrival rate (browse/checkout mix) | starts every trace, so traces show the client view |
+
+Shared code lives in `internal/`: `telemetry` (providers, resource,
+propagators, log fan-out, histogram views), `httpserver` (route-named
+spans, route-labelled metrics, probes excluded from telemetry, panic
+recovery, graceful shutdown with a readiness drain), `faults`, `config`.
+
+## Run it
+
+```bash
+docker compose up -d --build
+./scripts/smoke.sh                     # end-to-end check, ~30 s
+```
+
+| URL | What |
+| --- | --- |
+| http://localhost:3000 | Grafana (anonymous admin), folder *OTel Stack* |
+| http://localhost:8080/api/products | Storefront |
+| http://localhost:9090/alerts | Prometheus alerts |
+| http://localhost:9093 | Alertmanager |
+
+Make it break and watch the SLO burn:
+
+```bash
+curl -X PUT localhost:8082/admin/faults -d '{"error_rate":0.1}'   # 10% catalog errors
+curl -X PUT localhost:8081/admin/faults -d '{"latency_ms":250}'   # slow orders
+# ...a few minutes later SLOBurnRateCritical fires; clear with:
+curl -X PUT localhost:8082/admin/faults -d '{"error_rate":0}'
+curl -X PUT localhost:8081/admin/faults -d '{"latency_ms":0}'
+```
+
+![SLO dashboard while faults are injected](docs/images/slo.png)
+
+A failing checkout as one trace across storefront, orders and catalog
+(error responses include the `trace_id`, so a user report points straight
+at it):
+
+![Trace in Tempo](docs/images/trace.png)
+
+Run the services without Docker (telemetry disabled):
+
+```bash
+TELEMETRY_EXPORTER=none go run ./cmd/catalog &
+TELEMETRY_EXPORTER=none go run ./cmd/orders &
+TELEMETRY_EXPORTER=none go run ./cmd/storefront &
+go run ./cmd/loadgen -rps 20 -duration 30s     # prints a latency summary
+```
+
+### Kubernetes
+
+```bash
+helm install shop charts/otel-shop -n shop --create-namespace \
+  --set collector.tempoEndpoint=tempo.observability:4317 \
+  --set collector.lokiEndpoint=http://loki.observability:3100/otlp
+# or, without Helm:
+kubectl create namespace shop && kubectl -n shop apply -f deploy/k8s/otel-shop.yaml
+```
+
+The chart deploys the services (readiness/liveness probes, PDBs,
+restricted security context, `k8s.pod.name` etc. from the downward API),
+an OTel Collector, a `ServiceMonitor`, the SLO and alert rules as
+`PrometheusRule`s, and the dashboards as ConfigMaps for the Grafana
+sidecar. It expects the prometheus-operator CRDs (kube-prometheus-stack)
+and Tempo/Loki from their upstream charts; disable the CRD objects with
+`--set collector.serviceMonitor.enabled=false,prometheusRule.enabled=false`.
+
+## Configuration
+
+All services read the same environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | `localhost:4317` | Collector address (standard OTel variable) |
+| `OTEL_RESOURCE_ATTRIBUTES` | | Extra resource attributes, merged last |
+| `TELEMETRY_EXPORTER` | `otlp` | `otlp` or `none` |
+| `TRACE_SAMPLE_RATIO` | `1` | Parent-based ratio for root spans |
+| `METRIC_EXPORT_INTERVAL` | `10s` | Metric push interval |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `ADDR` | per service | Listen address |
+| `FAULT_ERROR_RATE`, `FAULT_LATENCY` | `0` | Initial fault injection |
+| `SHUTDOWN_DRAIN_DELAY` | `0s` | Keep serving after readiness flips (chart: 5s) |
+| `CATALOG_URL`, `ORDERS_URL` | localhost | Downstream services |
+| `PAYMENT_DECLINE_RATE` | `0.03` | orders: simulated gateway decline rate |
+
+## SLOs and alerting
+
+| SLO | Objective | SLI |
+| --- | --- | --- |
+| `storefront-availability` | 99.5% | non-5xx share of storefront `/api/*` requests |
+| `checkout-latency` | 99% | share of `POST /api/checkout` faster than 300 ms (`le="0.3"` bucket) |
+
+| Alert | Severity | Condition |
+| --- | --- | --- |
+| `SLOBurnRateCritical` | page | burn > 14.4x over 1h and 5m, or > 6x over 6h and 30m |
+| `SLOBurnRateWarning` | ticket | burn > 3x over 1d and 2h, or > 1x over 3d and 6h |
+| `ShopServiceTelemetryMissing` | page | a service that reported 10 min ago has gone silent |
+| `PaymentDeclineRateHigh` | ticket | > 15% of orders declined for 10 min |
+| `CatalogStockLow` | ticket | a product under 10 units for 5 min |
+| `OTelCollectorExportFailures` | ticket | an exporter keeps failing |
+| `OTelCollectorRefusingData` | page | the collector is rejecting telemetry |
+
+The rules are generated from one SLO table (`scripts/gen_slo_rules.py`)
+so the 7 windows x 2 SLOs cannot drift apart. Alertmanager routes pages and
+tickets separately and inhibits a ticket when the same SLO is already
+paging. Runbooks: [docs/runbooks.md](docs/runbooks.md).
+
+## Testing
+
+| Suite | What it proves | Where |
+| --- | --- | --- |
+| Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, metrics are labelled by route and probes are not counted | `internal/e2e` |
+| Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists | `tools/configcheck` |
+| promtool | 10 rule test cases: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom alerts fire and stay quiet | `deploy/prometheus/tests` |
+| Static checks | `promtool check`, `amtool check-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
+| Smoke test | Boots the compose stack; a checkout must appear as a trace spanning 3 services in Tempo, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Grafana provisioned; faults move the SLI | `scripts/smoke.sh` |
+
+```bash
+go test -race ./...                                  # 42 tests (49 with subtests)
+(cd tools/configcheck && go test ./...)              # 5 tests
+docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
+  prom/prometheus:v3.5.0 test rules slo_test.yml alerts_test.yml
+```
+
+## Design decisions
+
+- **Collector as the only egress.** Services speak OTLP to one place;
+  backends can change without redeploying them, and the collector adds
+  memory limiting, batching, probe filtering and trace-derived metrics.
+- **Prometheus scrapes the collector** (`prometheus` exporter with
+  `resource_to_telemetry_conversion`) rather than receiving remote-write:
+  labels like `service_name` come straight from OTel resource attributes,
+  exemplars ride on OpenMetrics, and stale series expire after 2 minutes,
+  which is what makes "service stopped reporting" detectable.
+- **Route, not URL, everywhere.** Span names and the `http.route` label use
+  the Go 1.22 mux pattern (`GET /orders/{id}`), keeping cardinality bounded.
+  Client spans are named by method only for the same reason.
+- **Business failures are not errors.** A declined payment (402) or out of
+  stock (409) is a correct answer: spans are not marked as errors and the
+  availability SLO does not spend budget on them. Only 5xx counts.
+- **Compensation survives cancellation.** If payment fails, the reservation
+  is released with `context.WithoutCancel`, so a client hanging up cannot
+  leak stock.
+- **Open-loop load.** The generator starts requests on schedule regardless
+  of earlier ones, avoiding coordinated omission; when the in-flight cap is
+  hit it counts drops instead of silently slowing down.
+- **Generated config, checked in CI.** SLO rules, dashboards, chart copies
+  and the rendered manifests are generated; CI regenerates them and fails
+  on any diff, so the checked-in files are always what the generators say.
+
+## Repository layout
+
+```
+cmd/                 storefront, orders, catalog, loadgen
+internal/            services, telemetry, httpserver, faults, config, e2e tests
+deploy/              collector, prometheus (rules + tests), alertmanager,
+                     tempo, loki, grafana (provisioning + dashboards), k8s
+charts/otel-shop     Helm chart
+tools/configcheck    config validation tests (own module: Prometheus deps)
+scripts/             generators, smoke test, local image build
+docs/runbooks.md     one section per alert
+```

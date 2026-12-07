@@ -1,0 +1,125 @@
+# promtool test rules deploy/prometheus/tests/*.yml
+rule_files:
+  - ../rules/slo.rules.yml
+
+evaluation_interval: 30s
+
+tests:
+  # 10% of requests fail: 20x the 0.5% budget. Both the 1h/5m (14.4x) and
+  # the slower windows trip, so the page fires (the ticket fires too and is
+  # inhibited by Alertmanager). Latency is fine, so checkout-latency is quiet.
+  - name: fast availability burn pages
+    interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{service_name="storefront",http_route="/api/checkout",http_response_status_code="201"}'
+        values: '0+540x90'
+      - series: 'http_server_request_duration_seconds_count{service_name="storefront",http_route="/api/checkout",http_response_status_code="500"}'
+        values: '0+60x90'
+      - series: 'http_server_request_duration_seconds_bucket{service_name="storefront",http_route="/api/checkout",http_response_status_code="201",le="0.3"}'
+        values: '0+540x90'
+      - series: 'http_server_request_duration_seconds_bucket{service_name="storefront",http_route="/api/checkout",http_response_status_code="500",le="0.3"}'
+        values: '0+60x90'
+    promql_expr_test:
+      - expr: slo:sli_error:ratio_rate1h{slo="storefront-availability"}
+        eval_time: 80m
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate1h{slo="storefront-availability",service_name="storefront"}'
+            value: 0.1
+      - expr: slo:sli_error:ratio_rate5m{slo="checkout-latency"}
+        eval_time: 80m
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate5m{slo="checkout-latency",service_name="storefront"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: SLOBurnRateCritical
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              slo: storefront-availability
+              service_name: storefront
+            exp_annotations:
+              summary: "storefront-availability: error budget burning fast"
+              description: "99.5% of storefront API requests succeed (non-5xx). 1h error ratio is 10% against a budget of 0.5%."
+              runbook_url: docs/runbooks.md#storefront-availability
+      - eval_time: 80m
+        alertname: SLOBurnRateWarning
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: storefront-availability
+              service_name: storefront
+            exp_annotations:
+              summary: "storefront-availability: error budget burning slow"
+              description: "99.5% of storefront API requests succeed (non-5xx). 1h error ratio is 10% against a budget of 0.5%."
+              runbook_url: docs/runbooks.md#storefront-availability
+      # The page waits out its 2m "for" duration before firing.
+      - eval_time: 2m
+        alertname: SLOBurnRateCritical
+        exp_alerts: []
+
+  # 5% of checkouts are slow: 5x the 1% latency budget. That is above the
+  # 3x ticket threshold but below 6x/14.4x, so only the ticket fires.
+  - name: slow latency burn opens a ticket only
+    interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{service_name="storefront",http_route="/api/checkout",http_response_status_code="201"}'
+        values: '0+600x240'
+      - series: 'http_server_request_duration_seconds_bucket{service_name="storefront",http_route="/api/checkout",http_response_status_code="201",le="0.3"}'
+        values: '0+570x240'
+    promql_expr_test:
+      - expr: slo:sli_error:ratio_rate2h{slo="checkout-latency"}
+        eval_time: 3h
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate2h{slo="checkout-latency",service_name="storefront"}'
+            value: 0.05
+      # No 5xx series exist at all: the error ratio is 0, not "no data".
+      - expr: slo:sli_error:ratio_rate5m{slo="storefront-availability"}
+        eval_time: 3h
+        exp_samples:
+          - labels: 'slo:sli_error:ratio_rate5m{slo="storefront-availability",service_name="storefront"}'
+            value: 0
+    alert_rule_test:
+      - eval_time: 3h
+        alertname: SLOBurnRateCritical
+        exp_alerts: []
+      - eval_time: 3h
+        alertname: SLOBurnRateWarning
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              slo: checkout-latency
+              service_name: storefront
+            exp_annotations:
+              summary: "checkout-latency: error budget burning slow"
+              description: "99% of checkouts complete in under 300ms. 1h error ratio is 5% against a budget of 1%."
+              runbook_url: docs/runbooks.md#checkout-latency
+
+  # 0.1% errors is within budget (burn rate 0.2): nothing fires.
+  - name: healthy service stays quiet
+    interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{service_name="storefront",http_route="/api/products",http_response_status_code="200"}'
+        values: '0+999x240'
+      - series: 'http_server_request_duration_seconds_count{service_name="storefront",http_route="/api/products",http_response_status_code="502"}'
+        values: '0+1x240'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: SLOBurnRateCritical
+        exp_alerts: []
+      - eval_time: 4h
+        alertname: SLOBurnRateWarning
+        exp_alerts: []
+
+  # Probes and admin routes are outside the SLO: failures there spend no budget.
+  - name: non-API routes do not count
+    interval: 1m
+    input_series:
+      - series: 'http_server_request_duration_seconds_count{service_name="storefront",http_route="/api/products",http_response_status_code="200"}'
+        values: '0+100x90'
+      - series: 'http_server_request_duration_seconds_count{service_name="storefront",http_route="/admin/faults",http_response_status_code="500"}'
+        values: '0+100x90'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: SLOBurnRateCritical
+        exp_alerts: []

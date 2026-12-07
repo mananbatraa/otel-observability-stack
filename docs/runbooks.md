@@ -1,0 +1,93 @@
+# Runbooks
+
+Every alert in `deploy/prometheus/rules/` links to a section here. Each
+section says what the alert means, how to confirm it, and what to do. The
+Grafana dashboards referenced are provisioned in the `OTel Stack` folder.
+
+## storefront-availability
+
+**SLO:** 99.5% of storefront `/api/*` requests return a non-5xx response
+over 30 days (error budget 0.5%).
+
+`SLOBurnRateCritical` (page) means the budget is burning at 14.4x (2% of
+the monthly budget in 1 hour) or 6x (5% in 6 hours). `SLOBurnRateWarning`
+(ticket) means 3x over a day or 1x over three days.
+
+1. Open **SLOs & error budgets**, pick `storefront-availability`, and check
+   which windows are above their thresholds: a fast burn shows in 5m/1h, a
+   slow leak only in 1d/3d.
+2. Open **Shop services overview** for `storefront`. The *Error ratio by
+   route* panel shows which route fails; *Responses by status code*
+   separates 500 (storefront itself) from 502 (a dependency).
+3. For 502s, switch the service variable to `orders` and `catalog` to find
+   the failing hop, or open the *Service graph* panel.
+4. Click an exemplar on the latency panel, or search Tempo for
+   `{ status = error && resource.service.name = "storefront" }`, to get a
+   failing trace. Each span links to its logs in Loki.
+5. If faults were injected for a demo, clear them:
+   `curl -X PUT localhost:8080/admin/faults -d '{"error_rate":0,"latency_ms":0}'`
+   (and on `:8081`, `:8082`).
+
+## checkout-latency
+
+**SLO:** 99% of `POST /api/checkout` requests complete in under 300ms
+(error budget 1%). Slow requests are counted from the histogram as
+`count - bucket{le="0.3"}`, so `0.3` must stay a bucket boundary in
+`internal/telemetry/views.go` (a test enforces this).
+
+1. On **Shop services overview** (`storefront`), compare *p95 latency by
+   route* with *Outgoing call p95 by peer*: if `orders` is slow too, move
+   down the chain.
+2. *Payment gateway p95 by result* isolates the third-party payment call.
+3. Open a slow exemplar trace: the widest span is the bottleneck.
+   Injected latency shows up as a `fault.latency` span event.
+
+## service-telemetry-missing
+
+`ShopServiceTelemetryMissing` (page): a service reported metrics 10 minutes
+ago and has stopped. Either it is down or it cannot reach the collector.
+
+1. `docker compose ps` / `kubectl get pods -l app.kubernetes.io/name=<service>`.
+2. If it is running, check its stdout logs for `opentelemetry error`
+   (export failures are logged there) and that `OTEL_EXPORTER_OTLP_ENDPOINT`
+   points at the collector.
+3. Check **Telemetry pipeline** for refused data at the collector.
+
+## payment-decline-rate-high
+
+`PaymentDeclineRateHigh` (ticket): more than 15% of orders were declined by
+the payment gateway for 10 minutes (with at least a trickle of traffic).
+Usually a provider problem or a fraud rule change, not our code.
+
+1. **Shop services overview** -> *Orders by outcome* and *Payment gateway
+   p95 by result*.
+2. Loki: `{service_name="orders"} | detected_level="warn" |= "payment declined"`.
+3. In the demo the rate is `PAYMENT_DECLINE_RATE` on the orders service.
+
+## catalog-stock-low
+
+`CatalogStockLow` (ticket): a product stayed below 10 units for 5 minutes.
+Checkouts for it will soon fail with 409 (which does not spend the
+availability budget, but loses sales). The demo restocks every
+`RESTOCK_INTERVAL`; in a real shop this is a purchasing signal.
+
+## otel-collector-export-failures
+
+`OTelCollectorExportFailures` (ticket): the collector cannot deliver to a
+backend (the `exporter` label says which). Data is retried from the
+exporter queue and dropped once the queue is full.
+
+1. **Telemetry pipeline** -> *failed* series and *Exporter queue size*.
+2. Collector logs: `docker compose logs otel-collector | grep -i "exporting failed"`.
+3. Check the backend (`tempo:3200/ready`, `loki:3100/ready`).
+
+## otel-collector-refusing-data
+
+`OTelCollectorRefusingData` (page): the collector rejects incoming data,
+almost always because the `memory_limiter` is over its limit. Services are
+losing telemetry right now.
+
+1. **Telemetry pipeline** -> *Collector memory* and *refused*.
+2. Scale the collector out (more replicas behind the Service) or raise its
+   memory limit together with `GOMEMLIMIT`.
+3. Reduce load: lower `TRACE_SAMPLE_RATIO` on the services.

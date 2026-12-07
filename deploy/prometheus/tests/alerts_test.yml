@@ -1,0 +1,110 @@
+rule_files:
+  - ../rules/alerts.rules.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: a service that stops reporting pages
+    interval: 1m
+    input_series:
+      - series: 'target_info{service_name="orders",service_namespace="shop"}'
+        values: '1x20'
+      - series: 'target_info{service_name="storefront",service_namespace="shop"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 32m
+        alertname: ShopServiceTelemetryMissing
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              service_name: orders
+            exp_annotations:
+              summary: "orders stopped sending telemetry"
+              description: "No metrics from orders for 3+ minutes; it is down or cannot reach the collector."
+              runbook_url: docs/runbooks.md#service-telemetry-missing
+      - eval_time: 15m
+        alertname: ShopServiceTelemetryMissing
+        exp_alerts: []
+
+  - name: payment decline rate
+    interval: 1m
+    input_series:
+      - series: 'shop_orders_total{outcome="placed"}'
+        values: '0+70x40'
+      - series: 'shop_orders_total{outcome="payment_declined"}'
+        values: '0+30x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PaymentDeclineRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "Payment decline rate is 30%"
+              description: "More than 15% of orders are declined by the payment gateway over 10 minutes."
+              runbook_url: docs/runbooks.md#payment-decline-rate-high
+
+  - name: decline rate ignores a trickle of orders
+    interval: 1m
+    input_series:
+      - series: 'shop_orders_total{outcome="payment_declined"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: PaymentDeclineRateHigh
+        exp_alerts: []
+
+  - name: low stock
+    interval: 1m
+    input_series:
+      - series: 'shop_catalog_stock{product_id="sku-grinder",service_instance_id="a"}'
+        values: '50 40 30 20 9x10'
+      - series: 'shop_catalog_stock{product_id="sku-mug",service_instance_id="a"}'
+        values: '300x14'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: CatalogStockLow
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              product_id: sku-grinder
+            exp_annotations:
+              summary: "sku-grinder has 9 units left"
+              description: "Stock for sku-grinder stayed below 10 units for 5 minutes; checkouts will start failing with 409."
+              runbook_url: docs/runbooks.md#catalog-stock-low
+
+  - name: exporter failures
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_send_failed_log_records_total{exporter="otlphttp/loki"}'
+        values: '0+10x20'
+      - series: 'otelcol_exporter_send_failed_spans_total{exporter="otlp/tempo"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: OTelCollectorExportFailures
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              exporter: otlphttp/loki
+            exp_annotations:
+              summary: "Collector exporter otlphttp/loki is failing"
+              description: "The collector cannot deliver telemetry through otlphttp/loki; data is being retried and may be dropped."
+              runbook_url: docs/runbooks.md#otel-collector-export-failures
+
+  - name: receiver refusing data
+    interval: 1m
+    input_series:
+      - series: 'otelcol_receiver_refused_spans_total{receiver="otlp"}'
+        values: '0+5x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: OTelCollectorRefusingData
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              receiver: otlp
+            exp_annotations:
+              summary: "Collector receiver otlp is refusing data"
+              description: "The memory limiter or a full queue is rejecting incoming telemetry; services are losing spans/metrics/logs."
+              runbook_url: docs/runbooks.md#otel-collector-refusing-data

@@ -1,0 +1,74 @@
+# Symptom and pipeline-health alerts that sit alongside the SLO burn-rate
+# alerts in slo.rules.yml. Every alert carries severity (page|ticket) and a
+# runbook link.
+groups:
+  - name: shop-services
+    rules:
+      - alert: ShopServiceTelemetryMissing
+        # The service reported 10 minutes ago and has stopped since: it is
+        # down, or its OTLP export is broken. Either way we are blind to it.
+        expr: |
+          count by (service_name) (target_info{service_namespace="shop"} offset 10m)
+          unless count by (service_name) (target_info{service_namespace="shop"})
+        for: 3m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.service_name }} stopped sending telemetry"
+          description: "No metrics from {{ $labels.service_name }} for 3+ minutes; it is down or cannot reach the collector."
+          runbook_url: docs/runbooks.md#service-telemetry-missing
+
+      - alert: PaymentDeclineRateHigh
+        expr: |
+          sum(rate(shop_orders_total{outcome="payment_declined"}[10m]))
+            / clamp_min(sum(rate(shop_orders_total[10m])), 1e-9) > 0.15
+          and sum(rate(shop_orders_total[10m])) > 0.05
+        for: 10m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Payment decline rate is {{ $value | humanizePercentage }}"
+          description: "More than 15% of orders are declined by the payment gateway over 10 minutes."
+          runbook_url: docs/runbooks.md#payment-decline-rate-high
+
+      - alert: CatalogStockLow
+        expr: min by (product_id) (shop_catalog_stock) < 10
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.product_id }} has {{ $value }} units left"
+          description: "Stock for {{ $labels.product_id }} stayed below 10 units for 5 minutes; checkouts will start failing with 409."
+          runbook_url: docs/runbooks.md#catalog-stock-low
+
+  - name: telemetry-pipeline
+    rules:
+      - alert: OTelCollectorExportFailures
+        expr: |
+          sum by (exporter) (
+              rate(otelcol_exporter_send_failed_spans_total[5m])
+            or rate(otelcol_exporter_send_failed_metric_points_total[5m])
+            or rate(otelcol_exporter_send_failed_log_records_total[5m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Collector exporter {{ $labels.exporter }} is failing"
+          description: "The collector cannot deliver telemetry through {{ $labels.exporter }}; data is being retried and may be dropped."
+          runbook_url: docs/runbooks.md#otel-collector-export-failures
+
+      - alert: OTelCollectorRefusingData
+        expr: |
+          sum by (receiver) (
+              rate(otelcol_receiver_refused_spans_total[5m])
+            or rate(otelcol_receiver_refused_metric_points_total[5m])
+            or rate(otelcol_receiver_refused_log_records_total[5m])
+          ) > 0
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "Collector receiver {{ $labels.receiver }} is refusing data"
+          description: "The memory limiter or a full queue is rejecting incoming telemetry; services are losing spans/metrics/logs."
+          runbook_url: docs/runbooks.md#otel-collector-refusing-data

@@ -12,10 +12,11 @@ func TestTierForIsDeterministicAndMixed(t *testing.T) {
 	counts := map[string]int{}
 	for i := range 1000 {
 		id := fmt.Sprintf("cust-%04d", i)
-		if TierFor(id) != TierFor(id) {
-			t.Fatal("not deterministic")
+		tier := TierFor(id)
+		if again := TierFor(id); again != tier {
+			t.Fatalf("TierFor(%s) = %s then %s", id, tier, again)
 		}
-		counts[TierFor(id)]++
+		counts[tier]++
 	}
 	if counts["premium"] < 120 || counts["premium"] > 280 || counts["standard"]+counts["premium"] != 1000 {
 		t.Fatalf("tier mix = %v", counts)

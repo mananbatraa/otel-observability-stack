@@ -58,14 +58,14 @@ func TestRunAgainstServer(t *testing.T) {
 		case "/api/checkout":
 			var req shop.OrderRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Validate() != nil {
-				http.Error(w, "bad", 400)
+				http.Error(w, "bad", http.StatusBadRequest)
 				return
 			}
 			if checkout.Add(1)%2 == 0 {
-				http.Error(w, `{"error":"boom"}`, 502)
+				http.Error(w, `{"error":"boom"}`, http.StatusBadGateway)
 				return
 			}
-			w.WriteHeader(201)
+			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{}`))
 		}
 	}))

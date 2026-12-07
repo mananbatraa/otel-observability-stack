@@ -30,11 +30,11 @@ import (
 )
 
 type stack struct {
-	spans                          *tracetest.SpanRecorder
-	front, ord, cat                *telemetrytest.Harness
+	spans                           *tracetest.SpanRecorder
+	front, ord, cat                 *telemetrytest.Harness
 	frontURL, ordersURL, catalogURL string
-	store                          *catalog.Store
-	gateway                        *fakeGateway
+	store                           *catalog.Store
+	gateway                         *fakeGateway
 }
 
 type fakeGateway struct{ decline bool }

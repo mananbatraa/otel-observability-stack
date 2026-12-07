@@ -41,7 +41,7 @@ func TestClientDo(t *testing.T) {
 		switch r.URL.Path {
 		case "/ok":
 			if r.Header.Get("Content-Type") != "application/json" {
-				http.Error(w, "no content type", 400)
+				http.Error(w, "no content type", http.StatusBadRequest)
 				return
 			}
 			_, _ = w.Write([]byte(`{"id":"x"}`))

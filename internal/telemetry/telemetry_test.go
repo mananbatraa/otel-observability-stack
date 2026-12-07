@@ -56,7 +56,7 @@ func TestResourceIncludesServiceAndEnvAttributes(t *testing.T) {
 	}
 	got := map[string]string{}
 	for _, kv := range res.Attributes() {
-		got[string(kv.Key)] = kv.Value.Emit()
+		got[string(kv.Key)] = kv.Value.String()
 	}
 	for k, v := range map[string]string{
 		"service.name": "orders", "service.version": "2", "service.namespace": "shop",
@@ -102,4 +102,3 @@ func TestViewsCoverSLOThreshold(t *testing.T) {
 		t.Fatal("no views")
 	}
 }
-

@@ -163,7 +163,7 @@ func DecodeJSON(w http.ResponseWriter, r *http.Request, v any) error {
 // ready, waits drainDelay for load balancers to notice, and shuts down
 // within timeout.
 func Run(ctx context.Context, s *Server, addr string, timeout, drainDelay time.Duration) error {
-	ln, err := net.Listen("tcp", addr)
+	ln, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", addr, err)
 	}

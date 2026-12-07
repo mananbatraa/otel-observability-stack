@@ -19,7 +19,7 @@ import (
 func TestProbesAreNotTracedAndRoutesAreNamed(t *testing.T) {
 	h := telemetrytest.New(t, "svc", nil)
 	s := httpserver.New("svc", h.Telemetry)
-	s.Handle("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	s.Handle("GET /items/{id}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	ts := httptest.NewServer(s.Handler())
 	defer ts.Close()
 
@@ -52,7 +52,7 @@ func TestPanicBecomes500WithTraceID(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = resp.Body.Close()
-	if resp.StatusCode != 500 || resp.Header.Get("Trace-Id") == "" {
+	if resp.StatusCode != http.StatusInternalServerError || resp.Header.Get("Trace-Id") == "" {
 		t.Fatalf("status %d trace %q", resp.StatusCode, resp.Header.Get("Trace-Id"))
 	}
 	time.Sleep(10 * time.Millisecond)
@@ -92,7 +92,7 @@ func TestServeShutsDownGracefully(t *testing.T) {
 	release := make(chan struct{})
 	s.Handle("GET /slow", func(w http.ResponseWriter, _ *http.Request) {
 		<-release
-		w.WriteHeader(200)
+		w.WriteHeader(http.StatusOK)
 	})
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -32,16 +32,44 @@ CI builds the real Dockerfile. Images were pulled via mirror.gcr.io.
 Helm 3 and 4 render different trailing blank lines, so the sync script
 strips blank lines before writing `deploy/k8s/otel-shop.yaml`.
 
+## Run 2 - Dec 7, 4:40 PM
+
+Done:
+- Tail sampling in the collector: `traces` pipeline feeds spanmetrics +
+  servicegraph with 100% of spans and a `forward/sampling` connector;
+  `traces/sampled` runs `tail_sampling` (errors, >300ms, baggage
+  `debug.force_sample=true`, `TAIL_SAMPLING_PERCENT` baseline, default 10)
+  and exports to Tempo. Services copy the baggage flag onto server spans.
+  Chart: `collector.tailSamplingPercent`, refuses `collector.replicas > 1`.
+- Telemetry pipeline dashboard: tail-sampling row (share stored, kept vs
+  dropped, kept by policy, in-memory / dropped early). New alert
+  `OTelCollectorTailSamplingDroppedEarly` + promtool tests + runbook.
+- Service overview: RED panels exclude `/admin/*` (configcheck enforces),
+  service-graph edge rate over a fixed 2m window, Tempo service-map node
+  graph panel.
+- `BenchmarkInstrumentationOverhead` (no-op vs SDK with discarding
+  exporters) + README table; CI runs all benchmarks once (`-benchtime 1x`).
+- Smoke test force-samples its checkout, checks an unforced 502 trace is
+  kept and the sampler metrics exist.
+
+Test status: 46 Go tests (53 with subtests) pass with `-race`; 6
+configcheck tests; 12 promtool test groups; smoke 21 checks pass against
+the local compose stack; golangci-lint 2.15 0 issues; helm lint --strict
+clean; `otelcol validate` passes.
+
+Measured: Tempo stores ~9% of spans at default load; overhead +123 µs per
+checkout (8 spans, 3 services), +75 µs per product list.
+
+Local notes: helm and golangci-lint were `go install`ed into ~/go/bin.
+Tail-sampling metric names in collector 0.141:
+`otelcol_processor_tail_sampling_{global_,}count_traces_sampled_total`,
+`..._sampling_traces_on_memory`, `..._sampling_trace_dropped_too_early_total`.
+
 ## Next steps
 
-1. Dashboards: exclude `/admin/*` from the error-ratio and request panels;
-   service-graph panel is spiky (connector flush), use a longer rate window
-   or a node-graph panel backed by Tempo's service map.
-2. Tail sampling in the collector (keep all error and slow traces, sample
-   the rest) and show its effect on volume.
-3. kind-based CI job: install the chart with kube-prometheus-stack, Tempo,
+1. kind-based CI job: install the chart with kube-prometheus-stack, Tempo,
    Loki and check the PrometheusRules load and dashboards appear.
-4. Grafana alert list on the overview dashboard; Loki log-based alert
-   (ruler) for error-log bursts.
-5. Benchmark the instrumentation overhead (with vs `TELEMETRY_EXPORTER=none`)
-   and record it in the README.
+2. Grafana alert list on the overview dashboard; Loki ruler alert for
+   error-log bursts (LogQL), routed to Alertmanager.
+3. Final polish: README read-through, refresh screenshots (overview with
+   the service map), CI badge check.

@@ -28,6 +28,10 @@ the Helm chart.
   latency graph to open the slow trace.
 - **Traces turned into metrics.** The collector's `spanmetrics` and
   `servicegraph` connectors produce RED metrics and service-graph edges.
+- **Tail sampling that keeps the right traces.** Metrics are computed from
+  100% of spans; Tempo then stores every error, every trace slower than the
+  latency SLO, every request sent with `baggage: debug.force_sample=true`,
+  and a 10% baseline of the rest.
 - **SLOs, not thresholds.** Two SLOs (availability, checkout latency) with
   page and ticket alerts following the Google SRE workbook, Alertmanager
   routing and inhibition, and runbooks.
@@ -56,9 +60,10 @@ flowchart LR
     direction TB
     R[otlp receiver] --> P[memory_limiter -> batch]
     P --> SM[spanmetrics + servicegraph connectors]
+    P -->|forward connector| TS[tail_sampling: errors, slow, forced, 10%]
   end
 
-  COL -->|OTLP traces| TEMPO[Tempo]
+  TS -->|OTLP traces| TEMPO[Tempo]
   COL -->|OTLP logs| LOKI[Loki]
   COL -->|":8889 metrics + exemplars"| PROM[Prometheus]
   PROM -->|SLO + symptom alerts| AM[Alertmanager]
@@ -154,6 +159,64 @@ All services read the same environment variables:
 | `CATALOG_URL`, `ORDERS_URL` | localhost | Downstream services |
 | `PAYMENT_DECLINE_RATE` | `0.03` | orders: simulated gateway decline rate |
 
+The collector reads `TAIL_SAMPLING_PERCENT` (default `10`; Helm value
+`collector.tailSamplingPercent`), the share of ordinary traces Tempo keeps.
+
+## Tail sampling
+
+The collector splits the trace path in two so sampling never skews the
+numbers the SLOs are built on:
+
+1. The `traces` pipeline sends **every** span to the `spanmetrics` and
+   `servicegraph` connectors, and to a `forward` connector.
+2. The `traces/sampled` pipeline runs `tail_sampling`, which waits 10s for
+   a trace's spans and keeps it if any policy matches:
+
+| Policy | Keeps | Why |
+| --- | --- | --- |
+| `errors` | any span with status ERROR | every failure is debuggable |
+| `slow` | traces over 300 ms | matches the checkout latency SLO, so slow exemplars resolve |
+| `force-sample` | spans with `debug.force_sample=true` | on-demand tracing: send `baggage: debug.force_sample=true` and every service copies it onto its server span |
+| `baseline` | `TAIL_SAMPLING_PERCENT` of the rest | what normal looks like |
+
+With the default load (20 req/s, about 3% payment declines) Tempo stores
+about 9% of spans. During a fault-injection burst the share rises because
+every failed trace is kept:
+
+![Tail sampling row of the Telemetry pipeline dashboard](docs/images/tail-sampling.png)
+
+`OTelCollectorTailSamplingDroppedEarly` tickets when the sampler evicts
+traces before deciding (`num_traces` too small for the traffic). Tail
+sampling needs every span of a trace on one collector, so the chart refuses
+`collector.replicas > 1`; scaling out means a `loadbalancing` exporter tier
+routing by trace ID in front of the samplers. A clicked exemplar can still
+point at a dropped trace when the request was fast and successful; the
+ones worth clicking (slow, failed) are always kept.
+
+## Instrumentation overhead
+
+`BenchmarkInstrumentationOverhead` (`internal/e2e`) runs the three real
+services over loopback HTTP twice: with no-op OpenTelemetry providers, and
+with the production SDK pipeline (batch span processor, periodic metric
+reader, batch OTLP logs, route-labelled HTTP metrics, propagation) whose
+exporters discard, so the network is not measured. Median of 5 runs on a 4 vCPU
+Xeon VM, Go 1.26:
+
+| Request | Spans | No-op | SDK | Added per request | Allocations |
+| --- | --- | --- | --- | --- | --- |
+| `POST /api/checkout` (3 services) | 8 | 318 µs | 441 µs | +123 µs | 615 -> 684 |
+| `GET /api/products` (2 services) | 3 | 155 µs | 230 µs | +75 µs | 269 -> 298 |
+
+The cost is roughly 15-25 µs and ~10 allocations per span including its
+metrics, which is large next to an in-memory loopback request but small
+next to any real network hop or database call. If it mattered, the levers
+are head sampling (`TRACE_SAMPLE_RATIO`) on the services, which skips span
+recording entirely, and fewer metric attributes.
+
+```bash
+go test ./internal/e2e -run '^$' -bench InstrumentationOverhead -benchmem -count 5
+```
+
 ## SLOs and alerting
 
 | SLO | Objective | SLI |
@@ -170,6 +233,7 @@ All services read the same environment variables:
 | `CatalogStockLow` | ticket | a product under 10 units for 5 min |
 | `OTelCollectorExportFailures` | ticket | an exporter keeps failing |
 | `OTelCollectorRefusingData` | page | the collector is rejecting telemetry |
+| `OTelCollectorTailSamplingDroppedEarly` | ticket | the tail sampler evicts traces before deciding |
 
 The rules are generated from one SLO table (`scripts/gen_slo_rules.py`)
 so the 7 windows x 2 SLOs cannot drift apart. Alertmanager routes pages and
@@ -180,16 +244,17 @@ paging. Runbooks: [docs/runbooks.md](docs/runbooks.md).
 
 | Suite | What it proves | Where |
 | --- | --- | --- |
-| Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, metrics are labelled by route and probes are not counted | `internal/e2e` |
+| Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
 | Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
-| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists | `tools/configcheck` |
-| promtool | 10 rule test cases: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom alerts fire and stay quiet | `deploy/prometheus/tests` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired; tail sampling sits after spanmetrics and before Tempo with the four policies; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists | `tools/configcheck` |
+| promtool | 12 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet | `deploy/prometheus/tests` |
+| Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
 | Static checks | `promtool check`, `amtool check-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
-| Smoke test | Boots the compose stack; a checkout must appear as a trace spanning 3 services in Tempo, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Grafana provisioned; faults move the SLI | `scripts/smoke.sh` |
+| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Grafana provisioned; faults move the SLI | `scripts/smoke.sh` |
 
 ```bash
-go test -race ./...                                  # 42 tests (49 with subtests)
-(cd tools/configcheck && go test ./...)              # 5 tests
+go test -race ./...                                  # 46 tests (53 with subtests)
+(cd tools/configcheck && go test ./...)              # 6 tests
 docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
   prom/prometheus:v3.5.0 test rules slo_test.yml alerts_test.yml
 ```
@@ -216,6 +281,10 @@ docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
 - **Open-loop load.** The generator starts requests on schedule regardless
   of earlier ones, avoiding coordinated omission; when the in-flight cap is
   hit it counts drops instead of silently slowing down.
+- **Sample after measuring.** Tail sampling runs in a second pipeline
+  behind a `forward` connector, so RED metrics, service-graph edges and
+  SLOs count 100% of requests while Tempo stores a fraction. Sampling
+  before the connectors would silently scale every rate down.
 - **Generated config, checked in CI.** SLO rules, dashboards, chart copies
   and the rendered manifests are generated; CI regenerates them and fails
   on any diff, so the checked-in files are always what the generators say.

@@ -7,8 +7,8 @@ with **OpenTelemetry** (traces, metrics, logs, context and baggage
 propagation), shipped through an **OTel Collector** into **Tempo**,
 **Loki** and **Prometheus**, and explored in **Grafana** with provisioned
 dashboards. Alerting is built on **SLOs with multi-window, multi-burn-rate
-alerts**, every alert has a runbook, and every piece of configuration is
-tested in CI. It runs with one `docker compose up`, or on Kubernetes from
+alerts** plus **LogQL alerts from the Loki ruler**, every alert has a
+runbook, and every piece of configuration is tested in CI. It runs with one `docker compose up`, or on Kubernetes from
 the Helm chart.
 
 ![Service overview dashboard](docs/images/shop-overview.png)
@@ -35,12 +35,17 @@ the Helm chart.
 - **SLOs, not thresholds.** Two SLOs (availability, checkout latency) with
   page and ticket alerts following the Google SRE workbook, Alertmanager
   routing and inhibition, and runbooks.
-- **Failure on demand.** `PUT /admin/faults` injects errors or latency
-  into any service so you can watch the burn-rate alerts fire.
+- **Alerts from logs too.** The Loki ruler evaluates LogQL rules: an
+  error-log burst tickets, a recovered handler panic pages, both through
+  the same Alertmanager. A LogQL recording rule turns log volume by
+  severity into a Prometheus series via remote write.
+- **Failure on demand.** `PUT /admin/faults` injects errors, latency or
+  panics into any service so you can watch the burn-rate and log alerts fire.
 - **Everything is tested.** Go tests assert on the spans, metrics and logs
   the services emit; promtool unit-tests the alerts; a Go test parses
-  every PromQL query in rules and dashboards; CI boots the whole stack and
-  follows one checkout through Tempo, Loki and Prometheus.
+  every PromQL query in rules and dashboards and Loki's own parser checks
+  every LogQL query; CI boots the whole stack, follows one checkout through
+  Tempo, Loki and Prometheus, and makes both log alerts fire.
 
 ## Architecture
 
@@ -67,6 +72,8 @@ flowchart LR
   COL -->|OTLP logs| LOKI[Loki]
   COL -->|":8889 metrics + exemplars"| PROM[Prometheus]
   PROM -->|SLO + symptom alerts| AM[Alertmanager]
+  LOKI -->|"ruler: LogQL alerts"| AM
+  LOKI -.->|"ruler: recording rules (remote write)"| PROM
   TEMPO & LOKI & PROM & AM --> G[Grafana]
 ```
 
@@ -86,7 +93,7 @@ recovery, graceful shutdown with a readiness drain), `faults`, `config`.
 
 ```bash
 docker compose up -d --build
-./scripts/smoke.sh                     # end-to-end check, ~30 s
+./scripts/smoke.sh                     # end-to-end check, ~2 min (waits for the log alerts)
 ```
 
 | URL | What |
@@ -104,7 +111,10 @@ curl -X PUT localhost:8081/admin/faults -d '{"latency_ms":250}'   # slow orders
 # ...a few minutes later SLOBurnRateCritical fires; clear with:
 curl -X PUT localhost:8082/admin/faults -d '{"error_rate":0}'
 curl -X PUT localhost:8081/admin/faults -d '{"latency_ms":0}'
+curl -X PUT localhost:8082/admin/faults -d '{"panic_rate":1}'   # catalog panics -> ShopHandlerPanic pages
 ```
+
+The `PUT` body replaces the settings, so omitted fields go back to zero.
 
 ![SLO dashboard while faults are injected](docs/images/slo.png)
 
@@ -234,27 +244,60 @@ go test ./internal/e2e -run '^$' -bench InstrumentationOverhead -benchmem -count
 | `OTelCollectorExportFailures` | ticket | an exporter keeps failing |
 | `OTelCollectorRefusingData` | page | the collector is rejecting telemetry |
 | `OTelCollectorTailSamplingDroppedEarly` | ticket | the tail sampler evicts traces before deciding |
+| `ShopErrorLogBurst` (Loki) | ticket | a service logs > 10 ERROR records in 5 min, for 1 min |
+| `ShopHandlerPanic` (Loki) | page | any recovered handler panic in the last 5 min |
 
 The rules are generated from one SLO table (`scripts/gen_slo_rules.py`)
 so the 7 windows x 2 SLOs cannot drift apart. Alertmanager routes pages and
 tickets separately and inhibits a ticket when the same SLO is already
-paging. Runbooks: [docs/runbooks.md](docs/runbooks.md).
+paging; the same rule means a `ShopHandlerPanic` page silences the
+`ShopErrorLogBurst` ticket for the same service. Runbooks:
+[docs/runbooks.md](docs/runbooks.md).
+
+### Log-based alerts (Loki ruler)
+
+Some failures never reach an SLO: a retried call that eventually works, a
+failed stock release, a panic in a handler the load generator rarely hits.
+They do show up in logs, so `deploy/loki/rules/shop-logs.rules.yml` holds
+LogQL rules that the Loki ruler evaluates every 15 s:
+
+- `ShopErrorLogBurst`: `count_over_time({service_namespace="shop"} | severity_number >= 17 [5m]) > 10`
+  per service. OTLP severity is structured metadata, so the filter runs
+  after the stream selector and needs no extra index labels.
+- `ShopHandlerPanic`: any line matching the message the HTTP server's
+  recoverer logs (`httpserver.PanicLogMessage`; a test ties the two).
+- `shop:log_records:rate1m`: log records per second by service and
+  severity, remote-written to Prometheus (`--web.enable-remote-write-receiver`)
+  so the overview dashboard can graph it next to the RED metrics with
+  Prometheus retention.
+
+Alerts carry `source="loki"` and the same `severity`/`runbook_url`
+conventions as the Prometheus rules, so Alertmanager routes them the same
+way. The overview dashboard's *Logs and alerts* row lists firing alerts
+from both rulers for the selected service:
+
+![Logs and alerts row: log rate by severity and the firing LogQL alert](docs/images/logs-and-alerts.png)
+
+On Kubernetes the chart ships the same file as a ConfigMap labelled
+`loki_rule` for the Loki chart's rules sidecar (`lokiRules.*` values).
 
 ## Testing
 
 | Suite | What it proves | Where |
 | --- | --- | --- |
-| Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
+| Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, an injected catalog panic is recovered, logged with the trace ID and leaves stock untouched, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
 | Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
 | Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired; tail sampling sits after spanmetrics and before Tempo with the four policies; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists | `tools/configcheck` |
+| LogQL tests | every Loki rule and dashboard Loki query parses with Loki 3.6's parser; ruler rules are metric queries; stream selectors only use labels Loki indexes for OTLP; alerts have severity, `source="loki"` and a runbook anchor; the panic alert matches the message the server logs; dashboards only graph log series a recording rule produces | `tools/logqlcheck` |
 | promtool | 12 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet | `deploy/prometheus/tests` |
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
-| Static checks | `promtool check`, `amtool check-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
-| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Grafana provisioned; faults move the SLI | `scripts/smoke.sh` |
+| Static checks | `promtool check`, `amtool check-config`, `loki -verify-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
+| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned; faults move the SLI; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` |
 
 ```bash
-go test -race ./...                                  # 46 tests (53 with subtests)
+go test -race ./...                                  # 48 tests (55 with subtests)
 (cd tools/configcheck && go test ./...)              # 6 tests
+(cd tools/logqlcheck && go test ./...)               # 3 tests
 docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
   prom/prometheus:v3.5.0 test rules slo_test.yml alerts_test.yml
 ```
@@ -285,6 +328,11 @@ docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
   behind a `forward` connector, so RED metrics, service-graph edges and
   SLOs count 100% of requests while Tempo stores a fraction. Sampling
   before the connectors would silently scale every rate down.
+- **Log alerts in the Loki ruler, not Grafana.** LogQL rules live in a file
+  next to the Prometheus rules, are versioned, unit-checked with Loki's
+  parser and shipped by the chart, and they reach the one Alertmanager
+  with the same routing. Grafana-managed alerts would keep alert state in
+  Grafana's database and route around Alertmanager.
 - **Generated config, checked in CI.** SLO rules, dashboards, chart copies
   and the rendered manifests are generated; CI regenerates them and fails
   on any diff, so the checked-in files are always what the generators say.
@@ -295,9 +343,10 @@ docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
 cmd/                 storefront, orders, catalog, loadgen
 internal/            services, telemetry, httpserver, faults, config, e2e tests
 deploy/              collector, prometheus (rules + tests), alertmanager,
-                     tempo, loki, grafana (provisioning + dashboards), k8s
+                     tempo, loki (+ ruler rules), grafana (provisioning + dashboards), k8s
 charts/otel-shop     Helm chart
 tools/configcheck    config validation tests (own module: Prometheus deps)
+tools/logqlcheck     LogQL validation tests (own module: Loki pins an older Prometheus)
 scripts/             generators, smoke test, local image build
 docs/runbooks.md     one section per alert
 ```

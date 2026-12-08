@@ -65,11 +65,40 @@ Tail-sampling metric names in collector 0.141:
 `otelcol_processor_tail_sampling_{global_,}count_traces_sampled_total`,
 `..._sampling_traces_on_memory`, `..._sampling_trace_dropped_too_early_total`.
 
+## Run 3 - Dec 7, 10:40 PM
+
+Done:
+- Loki ruler (`deploy/loki/rules/shop-logs.rules.yml`, mounted at
+  `/etc/loki/rules/fake`): `ShopErrorLogBurst` (ticket, >10 ERROR records
+  per service in 5m, for 1m), `ShopHandlerPanic` (page, any recovered
+  panic), recording rule `shop:log_records:rate1m` remote-written to
+  Prometheus (`--web.enable-remote-write-receiver`). Alerts go to the same
+  Alertmanager; the existing page->ticket inhibition means a panic page
+  silences that service's error-burst ticket.
+- Fault injection `panic_rate`; the recoverer now logs through the
+  service's own logger (was the global slog default) with the exported
+  `httpserver.PanicLogMessage`.
+- `tools/logqlcheck` (separate module: Loki 3.6 pins an older Prometheus
+  than configcheck): Loki rules and dashboard LogQL parse with Loki's
+  parser, selectors only use OTLP index labels, alert conventions,
+  runbook anchors, panic alert matches the logged message, dashboards only
+  graph recorded log series. CI also runs `loki -verify-config`.
+- Overview dashboard: *Logs and alerts* row with log rate by severity
+  (severity colours) and an alert list across both rulers.
+- Chart: `lokiRules` ConfigMap for the Loki chart's rules sidecar.
+- Runbooks for both alerts; README section + screenshots
+  (`logs-and-alerts.png`, refreshed `trace.png`).
+- Smoke test: Loki rules loaded/healthy, remote-written series in
+  Prometheus, both LogQL alerts reach Alertmanager (~2.5 min total now).
+
+Test status: 48 Go tests (55 with subtests) pass with `-race`; 6
+configcheck tests; 3 logqlcheck tests; 12 promtool groups; smoke 28 checks
+pass on a fresh compose stack; golangci-lint 0 issues (both modules);
+helm lint --strict clean; `loki -verify-config` passes.
+
 ## Next steps
 
 1. kind-based CI job: install the chart with kube-prometheus-stack, Tempo,
    Loki and check the PrometheusRules load and dashboards appear.
-2. Grafana alert list on the overview dashboard; Loki ruler alert for
-   error-log bursts (LogQL), routed to Alertmanager.
-3. Final polish: README read-through, refresh screenshots (overview with
-   the service map), CI badge check.
+2. Final polish: README read-through, refresh the overview screenshot
+   (service map + logs row), CI badge check.

@@ -81,7 +81,7 @@ type lokiValues struct {
 	} `yaml:"loki"`
 	Sidecar struct {
 		Rules struct {
-			Enabled bool   `yaml:"enabled"`
+			Enabled         bool   `yaml:"enabled"`
 			Label           string `yaml:"label"`
 			Folder          string `yaml:"folder"`
 			SearchNamespace string `yaml:"searchNamespace"`

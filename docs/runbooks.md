@@ -1,6 +1,8 @@
 # Runbooks
 
-Every alert in `deploy/prometheus/rules/` links to a section here. Each
+Every alert in `deploy/prometheus/rules/` (metric alerts, evaluated by
+Prometheus) and `deploy/loki/rules/` (LogQL alerts, evaluated by the Loki
+ruler, label `source="loki"`) links to a section here. Each
 section says what the alert means, how to confirm it, and what to do. The
 Grafana dashboards referenced are provisioned in the `OTel Stack` folder.
 
@@ -108,3 +110,39 @@ evicted before a decision and are lost, errors included.
    `decision_wait` if traces finish well inside it (check p99 latency).
 3. If the collector is also near its memory limit, scale out with a
    trace-ID-aware `loadbalancing` exporter tier.
+
+## shop-error-log-burst
+
+`ShopErrorLogBurst` (ticket, Loki ruler): one service wrote more than 10
+ERROR records (OTLP `severity_number >= 17`) in 5 minutes, for at least a
+minute. It catches failures that never reach the SLOs: retried calls,
+failed stock releases, errors in background work.
+
+1. **Shop services overview** for the service: *Log records by severity*
+   shows when the burst started; the *Logs* panel (level `error`) shows
+   the messages.
+2. Expand a line and follow **View trace** (the record's `trace_id`) to see
+   which call failed and in which service the error started.
+3. Open the query in Explore (Loki) and use the *Patterns* tab to see
+   which message dominates, or narrow with
+   `{service_name="orders"} | severity_number >= 17 |= "reserve stock"`.
+4. If the SLO alerts are firing too, follow
+   [storefront-availability](#storefront-availability) instead; this alert
+   is the earlier, noisier signal.
+
+## shop-handler-panic
+
+`ShopHandlerPanic` (page, Loki ruler): a request handler panicked. The
+server recovered (the client got a 500 with a `trace_id`, the process kept
+running), but a panic is always a bug and the handler may have left state
+half-updated (a stock reservation without its order, for example).
+
+1. Find the record: `{service_name="catalog"} |= "handler panic"` in
+   Explore (Loki). Its `error` attribute holds the panic value and `path`
+   the request path; **View trace** opens the request.
+2. Check the trace for side effects that happened before the panic and
+   reconcile them (release stock reserved for an order that was not
+   placed).
+3. A demo can trigger one with
+   `curl -X PUT localhost:8082/admin/faults -d '{"panic_rate":1}'`; reset
+   with `-d '{"panic_rate":0}'`.

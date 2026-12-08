@@ -47,6 +47,7 @@ var knownMetrics = []string{
 	"prometheus_",
 	"up",
 	"slo:",
+	"shop:log_records:", // Loki ruler recording rules (deploy/loki/rules), remote-written
 }
 
 func known(name string) bool {

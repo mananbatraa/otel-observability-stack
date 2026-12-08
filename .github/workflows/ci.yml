@@ -15,6 +15,7 @@ concurrency:
 env:
   PROMETHEUS_IMAGE: prom/prometheus:v3.5.0
   COLLECTOR_IMAGE: otel/opentelemetry-collector-contrib:0.141.0
+  LOKI_IMAGE: grafana/loki:3.6.0
 
 jobs:
   go:
@@ -49,6 +50,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             tools/configcheck/go.sum
+            tools/logqlcheck/go.sum
       - uses: azure/setup-helm@v4
       - name: Install kubeconform
         run: go install github.com/yannh/kubeconform/cmd/kubeconform@v0.7.0
@@ -61,6 +63,13 @@ jobs:
       - name: Config tests (PromQL parse, datasource links, metric names)
         working-directory: tools/configcheck
         run: go test -count=1 -v ./...
+      - name: LogQL tests (Loki rules and dashboard queries parse with Loki's parser)
+        working-directory: tools/logqlcheck
+        run: go test -count=1 -v ./...
+      - name: Loki verify-config
+        run: |
+          docker run --rm -v "$PWD/deploy/loki/loki.yaml:/etc/loki/loki.yaml:ro" "$LOKI_IMAGE" \
+            -config.file=/etc/loki/loki.yaml -verify-config
       - name: promtool check config and rules
         run: |
           docker run --rm --entrypoint promtool -v "$PWD/deploy/prometheus:/etc/prometheus:ro" "$PROMETHEUS_IMAGE" \

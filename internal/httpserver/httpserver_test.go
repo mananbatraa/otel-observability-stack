@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.opentelemetry.io/otel/codes"
+	otellog "go.opentelemetry.io/otel/log"
 
 	"github.com/mananbatraa/otel-observability-stack/internal/httpserver"
 	"github.com/mananbatraa/otel-observability-stack/internal/telemetry/telemetrytest"
@@ -59,6 +60,25 @@ func TestPanicBecomes500WithTraceID(t *testing.T) {
 	spans := h.Spans.Ended()
 	if len(spans) != 1 || spans[0].Status().Code != codes.Error {
 		t.Fatalf("panic span not marked error: %v", spans)
+	}
+	// The service's own logger records it (so it reaches Loki as this
+	// service), at ERROR, with the message the ShopHandlerPanic alert
+	// matches and the request's trace ID.
+	var found bool
+	for _, r := range h.Logs.Records() {
+		if r.Body().AsString() != httpserver.PanicLogMessage {
+			continue
+		}
+		found = true
+		if r.Severity() != otellog.SeverityError {
+			t.Errorf("panic log severity = %v, want ERROR", r.Severity())
+		}
+		if got := r.TraceID().String(); got != resp.Header.Get("Trace-Id") {
+			t.Errorf("panic log trace_id = %s, want %s", got, resp.Header.Get("Trace-Id"))
+		}
+	}
+	if !found {
+		t.Fatalf("no %q log record via the service logger", httpserver.PanicLogMessage)
 	}
 }
 

@@ -1,5 +1,6 @@
-// Package faults injects errors and latency into a service at runtime so the
-// alerting pipeline (SLO burn-rate alerts) can be demonstrated on demand.
+// Package faults injects errors, latency and panics into a service at runtime
+// so the alerting pipeline (SLO burn-rate alerts, log-based alerts) can be
+// demonstrated on demand.
 package faults
 
 import (
@@ -27,12 +28,18 @@ type Settings struct {
 	Latency time.Duration `json:"-"`
 	// LatencyMS mirrors Latency for JSON.
 	LatencyMS int64 `json:"latency_ms"`
+	// PanicRate is the probability in [0, 1] that a request panics. The
+	// HTTP server's recoverer turns the panic into a 500 and logs it.
+	PanicRate float64 `json:"panic_rate"`
 }
 
 // Validate checks the settings are in range.
 func (s Settings) Validate() error {
 	if s.ErrorRate < 0 || s.ErrorRate > 1 {
 		return fmt.Errorf("error_rate %v not in [0, 1]", s.ErrorRate)
+	}
+	if s.PanicRate < 0 || s.PanicRate > 1 {
+		return fmt.Errorf("panic_rate %v not in [0, 1]", s.PanicRate)
 	}
 	if s.Latency < 0 || s.Latency > time.Minute {
 		return fmt.Errorf("latency %v not in [0, 1m]", s.Latency)
@@ -83,9 +90,11 @@ func (i *Injector) Set(s Settings) error {
 	return nil
 }
 
-// Apply sleeps for the configured latency (or until ctx ends) and returns
-// ErrInjected with the configured probability. Injected faults are recorded
-// as an event on the current span so they are visible in traces.
+// Apply sleeps for the configured latency (or until ctx ends), panics with
+// the configured panic probability, and otherwise returns ErrInjected with
+// the configured error probability. Injected faults are recorded as an event
+// on the current span so they are visible in traces. Apply must only be
+// called on a request goroutine, where the server recovers panics.
 func (i *Injector) Apply(ctx context.Context, op string) error {
 	i.mu.RLock()
 	s, r := i.s, i.rand
@@ -105,6 +114,10 @@ func (i *Injector) Apply(ctx context.Context, op string) error {
 		case <-t.C:
 		}
 	}
+	if s.PanicRate > 0 && r() < s.PanicRate {
+		span.AddEvent("fault.panic", trace.WithAttributes(attribute.String("fault.operation", op)))
+		panic(fmt.Sprintf("injected panic in %s", op))
+	}
 	if s.ErrorRate > 0 && r() < s.ErrorRate {
 		span.AddEvent("fault.error", trace.WithAttributes(attribute.String("fault.operation", op)))
 		return fmt.Errorf("%s: %w", op, ErrInjected)
@@ -113,7 +126,9 @@ func (i *Injector) Apply(ctx context.Context, op string) error {
 }
 
 // Handler serves GET (current settings) and PUT (replace settings) for the
-// admin endpoint. The PUT body is {"error_rate": 0.2, "latency_ms": 150}.
+// admin endpoint. The PUT body is
+// {"error_rate": 0.2, "latency_ms": 150, "panic_rate": 0}; omitted fields
+// are reset to zero.
 func (i *Injector) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {

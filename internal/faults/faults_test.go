@@ -3,6 +3,7 @@ package faults
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -22,6 +23,29 @@ func TestApplyErrorRate(t *testing.T) {
 	inj.WithRand(func() float64 { return 0.5 })
 	if err := inj.Apply(context.Background(), "op"); err != nil {
 		t.Fatalf("0.5 >= 0.5 should pass, got %v", err)
+	}
+}
+
+func TestApplyPanicRate(t *testing.T) {
+	inj, err := New(Settings{PanicRate: 0.5, ErrorRate: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inj.WithRand(func() float64 { return 0.49 })
+	func() {
+		defer func() {
+			v := recover()
+			if v == nil || !strings.Contains(fmt.Sprint(v), "injected panic in catalog.list") {
+				t.Fatalf("recovered %v, want injected panic naming the operation", v)
+			}
+		}()
+		_ = inj.Apply(context.Background(), "catalog.list")
+		t.Fatal("0.49 < 0.5 should panic")
+	}()
+	// No panic drawn: the error rate still applies.
+	inj.WithRand(func() float64 { return 0.5 })
+	if err := inj.Apply(context.Background(), "op"); !errors.Is(err, ErrInjected) {
+		t.Fatalf("err = %v, want ErrInjected", err)
 	}
 }
 
@@ -51,7 +75,7 @@ func TestApplyLatencyHonoursContext(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
-	for _, s := range []Settings{{ErrorRate: -0.1}, {ErrorRate: 1.1}, {Latency: -1}, {Latency: 2 * time.Minute}} {
+	for _, s := range []Settings{{ErrorRate: -0.1}, {ErrorRate: 1.1}, {Latency: -1}, {Latency: 2 * time.Minute}, {PanicRate: -0.1}, {PanicRate: 1.5}} {
 		if _, err := New(s); err == nil {
 			t.Errorf("New(%+v) should fail", s)
 		}
@@ -73,6 +97,7 @@ func TestHandler(t *testing.T) {
 
 	for body, want := range map[string]int{
 		`{"error_rate":3}`: http.StatusBadRequest,
+		`{"panic_rate":2}`: http.StatusBadRequest,
 		`{"nope":1}`:       http.StatusBadRequest,
 		`not json`:         http.StatusBadRequest,
 	} {

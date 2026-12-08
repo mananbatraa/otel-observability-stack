@@ -60,7 +60,7 @@ func (s *Server) SetReady(ready bool) { s.ready.Store(ready) }
 
 // Handler returns the instrumented root handler.
 func (s *Server) Handler() http.Handler {
-	inner := otelhttp.RouteMiddleware(forceSample(recoverer(s.mux)))
+	inner := otelhttp.RouteMiddleware(forceSample(s.recoverer(s.mux)))
 	return otelhttp.NewHandler(inner, s.name,
 		otelhttp.WithRouteTracking(),
 		otelhttp.WithTracerProvider(s.tel.TracerProvider),
@@ -102,7 +102,15 @@ func IsProbe(path string) bool {
 	return path == "/healthz" || path == "/readyz"
 }
 
-func recoverer(next http.Handler) http.Handler {
+// PanicLogMessage is the message of the ERROR record logged for a recovered
+// panic. The Loki alert ShopHandlerPanic matches on it, so keep them in
+// step (tools/configcheck checks).
+const PanicLogMessage = "handler panic"
+
+// recoverer turns a handler panic into a 500 with the trace ID, marks the
+// server span as an error and logs PanicLogMessage through the service's
+// logger, so the record reaches Loki with the trace and service identity.
+func (s *Server) recoverer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if v := recover(); v != nil {
@@ -110,7 +118,7 @@ func recoverer(next http.Handler) http.Handler {
 					panic(v)
 				}
 				err := fmt.Errorf("panic: %v", v)
-				slog.ErrorContext(r.Context(), "handler panic", "error", err, "path", r.URL.Path)
+				s.tel.Logger.ErrorContext(r.Context(), PanicLogMessage, "error", err, "path", r.URL.Path)
 				WriteError(w, r, http.StatusInternalServerError, err)
 			}
 		}()

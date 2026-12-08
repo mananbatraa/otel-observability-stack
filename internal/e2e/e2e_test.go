@@ -370,6 +370,42 @@ func TestInjectedCatalogFaultSurfacesAs502WithTraceID(t *testing.T) {
 	}
 }
 
+func TestInjectedCatalogPanicIsRecoveredAndLogged(t *testing.T) {
+	s := newStack(t)
+	req, _ := http.NewRequest(http.MethodPut, s.catalogURL+"/admin/faults", strings.NewReader(`{"panic_rate":1}`))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("set faults: %d", resp.StatusCode)
+	}
+
+	// The catalog panics while reserving stock; its recoverer answers 500,
+	// which the storefront reports as a bad gateway. The process survives.
+	resp, body := checkout(t, s, shop.Item{ProductID: "a", Quantity: 1})
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("status %d: %s", resp.StatusCode, body)
+	}
+	traceID := resp.Header.Get("Trace-Id")
+	var logged bool
+	for _, r := range s.cat.Logs.Records() {
+		logged = logged || (r.Body().AsString() == httpserver.PanicLogMessage && r.TraceID().String() == traceID)
+	}
+	if !logged {
+		t.Fatalf("catalog did not log %q with trace %s", httpserver.PanicLogMessage, traceID)
+	}
+	if p, err := s.store.Get("a"); err != nil || p.Stock != 10 {
+		t.Errorf("stock after panicked reserve = %d (%v), want 10 (untouched)", p.Stock, err)
+	}
+	if resp, _ := http.Get(s.catalogURL + "/healthz"); resp == nil || resp.StatusCode != http.StatusOK {
+		t.Fatal("catalog not healthy after a recovered panic")
+	} else {
+		_ = resp.Body.Close()
+	}
+}
+
 func TestServerMetricsAreLabelledByRoute(t *testing.T) {
 	s := newStack(t)
 	for range 3 {

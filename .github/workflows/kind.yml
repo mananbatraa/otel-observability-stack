@@ -1,0 +1,42 @@
+name: Kubernetes
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kind-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    name: Helm chart on kind (kube-prometheus-stack, Tempo, Loki)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: otel-shop
+          wait: 120s
+      - name: Install the stack
+        run: ./scripts/kind-up.sh
+      - name: Smoke test through port-forwards
+        run: TIMEOUT=300 ./scripts/kind-smoke.sh
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl get events -A --sort-by=.lastTimestamp | tail -60
+          kubectl get prometheusrules,servicemonitors -A
+          for ns in shop observability; do
+            for p in $(kubectl -n "$ns" get pods -o name); do
+              echo "----- $ns $p"; kubectl -n "$ns" logs "$p" --all-containers --tail=60 || true
+            done
+          done

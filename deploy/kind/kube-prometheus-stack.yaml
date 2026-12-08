@@ -1,0 +1,90 @@
+# kube-prometheus-stack for the kind cluster (scripts/kind-up.sh): the
+# prometheus-operator, Prometheus, Alertmanager and Grafana that the
+# otel-shop chart plugs into. Only the shop's own rules are loaded, so a
+# broken rule cannot hide among the stock Kubernetes ones.
+fullnameOverride: kps
+
+defaultRules:
+  create: false
+kubeStateMetrics:
+  enabled: false
+nodeExporter:
+  enabled: false
+# kind's control plane components are not reachable from Prometheus.
+kubeControllerManager: { enabled: false }
+kubeScheduler: { enabled: false }
+kubeEtcd: { enabled: false }
+kubeProxy: { enabled: false }
+
+prometheus:
+  prometheusSpec:
+    # Pick up ServiceMonitors and PrometheusRules from every namespace,
+    # whatever their labels (the shop is installed into its own namespace).
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    ruleSelectorNilUsesHelmValues: false
+    # The Loki ruler remote-writes its LogQL recording rules here.
+    enableRemoteWriteReceiver: true
+    enableFeatures: [exemplar-storage]
+    evaluationInterval: 15s
+    scrapeInterval: 15s
+    retention: 1d
+    resources:
+      requests: { cpu: 100m, memory: 256Mi }
+
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests: { cpu: 10m, memory: 32Mi }
+
+grafana:
+  fullnameOverride: grafana
+  # Demo cluster only; change it for anything shared.
+  adminPassword: admin
+  sidecar:
+    datasources:
+      # The shop dashboards address datasources by these UIDs.
+      uid: prometheus
+      exemplarTraceIdDestinations:
+        datasourceUid: tempo
+        traceIdLabelName: trace_id
+      alertmanager:
+        uid: alertmanager
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+      folderAnnotation: grafana_folder
+      provider:
+        foldersFromFilesStructure: true
+  additionalDataSources:
+    - name: Tempo
+      uid: tempo
+      type: tempo
+      access: proxy
+      url: http://tempo.observability:3200
+      jsonData:
+        serviceMap: { datasourceUid: prometheus }
+        nodeGraph: { enabled: true }
+        tracesToLogsV2:
+          datasourceUid: loki
+          spanStartTimeShift: -5m
+          spanEndTimeShift: 5m
+          filterByTraceID: true
+          tags:
+            - { key: service.name, value: service_name }
+    - name: Loki
+      uid: loki
+      type: loki
+      access: proxy
+      url: http://loki.observability:3100
+      jsonData:
+        maxLines: 1000
+        derivedFields:
+          - name: TraceID
+            matcherType: label
+            matcherRegex: trace_id
+            datasourceUid: tempo
+            url: "$${__value.raw}"
+            urlDisplayLabel: View trace

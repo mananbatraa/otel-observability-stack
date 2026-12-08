@@ -1,0 +1,13 @@
+# Tempo (single binary, local storage) for the kind cluster. The
+# collector's spanmetrics/servicegraph connectors produce the metrics, so
+# the metrics generator stays off.
+tempo:
+  repository: grafana/tempo
+  tag: 2.9.0
+  reportingEnabled: false
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+  retention: 24h

@@ -1,0 +1,9 @@
+# otel-shop values for the kind cluster: images are built locally and
+# side-loaded (`kind load docker-image`), backends live in "observability".
+image:
+  tag: kind
+  pullPolicy: Never
+environment: kind
+collector:
+  tempoEndpoint: tempo.observability:4317
+  lokiEndpoint: http://loki.observability:3100/otlp

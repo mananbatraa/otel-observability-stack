@@ -1,0 +1,71 @@
+# Loki (single binary, filesystem storage) for the kind cluster, with the
+# ruler evaluating the LogQL rules that the otel-shop chart ships as
+# ConfigMaps. The chart's rules sidecar copies them to /rules/fake (tenant
+# "fake" because auth is off); alerts go to kube-prometheus-stack's
+# Alertmanager and recording rules are remote-written to its Prometheus.
+deploymentMode: SingleBinary
+
+loki:
+  image:
+    tag: 3.6.0
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  storage:
+    type: filesystem
+  schemaConfig:
+    configs:
+      - from: "2024-01-01"
+        store: tsdb
+        object_store: filesystem
+        schema: v13
+        index:
+          prefix: index_
+          period: 24h
+  limits_config:
+    allow_structured_metadata: true
+    volume_enabled: true
+    retention_period: 24h
+  rulerConfig:
+    storage:
+      type: local
+      local:
+        directory: /rules
+    rule_path: /tmp/loki/rules-temp
+    evaluation_interval: 15s
+    poll_interval: 30s
+    enable_api: true
+    alertmanager_url: http://kps-alertmanager.observability:9093
+    wal:
+      dir: /var/loki/ruler-wal
+    remote_write:
+      enabled: true
+      clients:
+        prometheus:
+          url: http://kps-prometheus.observability:9090/api/v1/write
+  analytics:
+    reporting_enabled: false
+
+singleBinary:
+  replicas: 1
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+read: { replicas: 0 }
+write: { replicas: 0 }
+backend: { replicas: 0 }
+
+sidecar:
+  rules:
+    enabled: true
+    label: loki_rule
+    folder: /rules
+
+gateway: { enabled: false }
+chunksCache: { enabled: false }
+resultsCache: { enabled: false }
+lokiCanary: { enabled: false }
+test: { enabled: false }
+minio: { enabled: false }
+monitoring:
+  rules: { enabled: false }
+  serviceMonitor: { enabled: false }

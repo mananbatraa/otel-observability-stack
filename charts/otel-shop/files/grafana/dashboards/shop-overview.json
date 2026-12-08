@@ -1102,7 +1102,7 @@
     {
       "id": 22,
       "type": "row",
-      "title": "Logs",
+      "title": "Logs and alerts",
       "collapsed": false,
       "gridPos": {
         "x": 0,
@@ -1111,6 +1111,152 @@
         "h": 1
       },
       "panels": []
+    },
+    {
+      "type": "timeseries",
+      "title": "Log records by severity ($service)",
+      "description": "Log volume per severity, computed from the logs by a Loki ruler recording rule and remote-written to Prometheus. ShopErrorLogBurst fires on >10 ERROR records in 5m.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (severity_text) (shop:log_records:rate1m{service_name=\"$service\"})",
+          "refId": "A",
+          "legendFormat": "{{severity_text}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 60,
+            "showPoints": "never",
+            "spanNulls": true,
+            "stacking": {
+              "mode": "normal",
+              "group": "A"
+            }
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "ERROR"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "WARN"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "INFO"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "DEBUG"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "id": 23,
+      "gridPos": {
+        "x": 0,
+        "y": 63,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "type": "alertlist",
+      "title": "Alerts for $service (Prometheus and Loki rules)",
+      "datasource": null,
+      "description": "Firing and pending alerts from both rulers: metric alerts (SLO burn rate, symptoms) and LogQL alerts (error-log burst, handler panic).",
+      "options": {
+        "alertInstanceLabelFilter": "{service_name=\"$service\"}",
+        "showInstances": true,
+        "maxItems": 20,
+        "sortOrder": 1,
+        "viewMode": "list",
+        "groupMode": "default",
+        "dashboardAlerts": false,
+        "alertName": "",
+        "datasource": "",
+        "stateFilter": {
+          "firing": true,
+          "pending": true,
+          "noData": false,
+          "normal": false,
+          "error": true
+        }
+      },
+      "id": 24,
+      "gridPos": {
+        "x": 12,
+        "y": 63,
+        "w": 12,
+        "h": 8
+      }
     },
     {
       "type": "logs",
@@ -1137,10 +1283,10 @@
         "dedupStrategy": "none",
         "prettifyLogMessage": false
       },
-      "id": 23,
+      "id": 25,
       "gridPos": {
         "x": 0,
-        "y": 63,
+        "y": 71,
         "w": 24,
         "h": 10
       }

@@ -208,7 +208,27 @@ def services_overview() -> dict[str, Any]:
     L.add(timeseries("Goroutines", [target(f"sum by (service_instance_id) (go_goroutine_count{{{sel}}})", "{{service_instance_id}}")]), w=8)
     L.add(timeseries("Allocation rate", [target(f"sum by (service_instance_id) (rate(go_memory_allocated_bytes_total{{{sel}}}[$__rate_interval]))", "{{service_instance_id}}")], unit="Bps"), w=8)
 
-    L.row("Logs")
+    L.row("Logs and alerts")
+    log_rate = timeseries("Log records by severity ($service)", [target(
+        f'sum by (severity_text) (shop:log_records:rate1m{{{sel}}})', "{{severity_text}}")],
+        unit="cps", stack=True,
+        desc="Log volume per severity, computed from the logs by a Loki ruler recording rule "
+             "and remote-written to Prometheus. ShopErrorLogBurst fires on >10 ERROR records in 5m.")
+    log_rate["fieldConfig"]["overrides"] = [
+        {"matcher": {"id": "byName", "options": sev},
+         "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": color}}]}
+        for sev, color in (("ERROR", "red"), ("WARN", "orange"), ("INFO", "green"), ("DEBUG", "blue"))
+    ]
+    L.add(log_rate, w=12)
+    L.add({
+        "type": "alertlist", "title": "Alerts for $service (Prometheus and Loki rules)", "datasource": None,
+        "description": "Firing and pending alerts from both rulers: metric alerts (SLO burn rate, symptoms) "
+                       "and LogQL alerts (error-log burst, handler panic).",
+        "options": {"alertInstanceLabelFilter": f"{{{sel}}}", "showInstances": True, "maxItems": 20,
+                    "sortOrder": 1, "viewMode": "list", "groupMode": "default", "dashboardAlerts": False,
+                    "alertName": "", "datasource": "",
+                    "stateFilter": {"firing": True, "pending": True, "noData": False, "normal": False, "error": True}},
+    }, w=12)
     L.add({
         "type": "logs", "title": "Logs ($service) - expand a line and follow TraceID to Tempo", "datasource": LOKI,
         "targets": [{"datasource": LOKI, "refId": "A", "expr": '{service_name="$service"} | detected_level=~"$level"'}],

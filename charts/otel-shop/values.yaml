@@ -87,6 +87,19 @@ prometheusRule:
   enabled: true
   labels: {}
 
+# ConfigMaps with the LogQL alerting and recording rules (copied from
+# deploy/loki/rules), picked up by the Loki chart's rules sidecar
+# (grafana/loki: sidecar.rules.enabled=true, label loki_rule). With
+# auth_enabled=false Loki's tenant is "fake", so the sidecar writes them
+# to /rules/fake. Recording rules need ruler.remote_write pointed at
+# Prometheus (with --web.enable-remote-write-receiver).
+lokiRules:
+  enabled: true
+  labels:
+    loki_rule: "1"
+  annotations:
+    k8s-sidecar-target-directory: /rules/fake
+
 # ConfigMaps picked up by the Grafana dashboard sidecar
 # (kube-prometheus-stack / grafana chart: sidecar.dashboards.enabled=true).
 grafanaDashboards:

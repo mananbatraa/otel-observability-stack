@@ -2,7 +2,9 @@
 # End-to-end check of the running compose stack: one checkout must show up
 # as a trace in Tempo (spanning all three services), as correlated logs in
 # Loki, and as metrics + SLO recording rules in Prometheus; Grafana must
-# have its datasources and dashboards; injected faults must move the SLI.
+# have its datasources and dashboards; injected faults must move the SLI;
+# injected errors and panics must fire the Loki (LogQL) alerts and reach
+# Alertmanager.
 #
 #   docker compose up -d && ./scripts/smoke.sh
 set -euo pipefail
@@ -12,6 +14,7 @@ TEMPO=${TEMPO:-http://localhost:3200}
 LOKI=${LOKI:-http://localhost:3100}
 PROM=${PROM:-http://localhost:9090}
 GRAFANA=${GRAFANA:-http://localhost:3000}
+ALERTMANAGER=${ALERTMANAGER:-http://localhost:9093}
 TIMEOUT=${TIMEOUT:-180}
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -35,10 +38,11 @@ retry "tempo is ready" curl -fsS "$TEMPO/ready"
 retry "loki is ready" curl -fsS "$LOKI/ready"
 retry "prometheus is ready" curl -fsS "$PROM/-/ready"
 retry "grafana is healthy" curl -fsS "$GRAFANA/api/health"
+retry "alertmanager is ready" curl -fsS "$ALERTMANAGER/-/ready"
 
 # Clear any faults left over from a previous run.
 for port in 8080 8081 8082; do
-  curl -fsS -X PUT "http://localhost:$port/admin/faults" -d '{"error_rate":0,"latency_ms":0}' >/dev/null
+  curl -fsS -X PUT "http://localhost:$port/admin/faults" -d '{"error_rate":0,"latency_ms":0,"panic_rate":0}' >/dev/null
 done
 
 # --- one checkout -> one trace across all services ----------------------
@@ -92,6 +96,15 @@ all(r["health"] == "ok" for g in d["data"]["groups"] for r in g["rules"]) or sys
 }
 retry "all Prometheus rules are healthy" rules_healthy
 
+loki_rules_healthy() {
+  curl -fsS "$LOKI/prometheus/api/v1/rules" | json '
+(lambda rules: ({"shop:log_records:rate1m", "ShopErrorLogBurst", "ShopHandlerPanic"} <= {r["name"] for r in rules}
+  and all(r["health"] == "ok" for r in rules)) or sys.exit(1))(
+  [r for g in d["data"]["groups"] if g["name"] == "shop-logs" for r in g["rules"]])'
+}
+retry "Loki ruler loaded the shop-logs LogQL rules, all healthy" loki_rules_healthy
+retry "log-derived recording rule reaches Prometheus (remote write)" prom_has 'shop:log_records:rate1m{service_name="orders",severity_text="INFO"}'
+
 grafana_ready() {
   curl -fsS "$GRAFANA/api/datasources" | json '{"prometheus","tempo","loki","alertmanager"} <= {x["uid"] for x in d} or sys.exit(1)' &&
   curl -fsS "$GRAFANA/api/search?type=dash-db" | json '{"shop-overview","shop-slo","otel-pipeline"} <= {x["uid"] for x in d} or sys.exit(1)'
@@ -122,5 +135,23 @@ retry "tail sampler kept traces by the errors policy" prom_has \
 retry "5xx responses reach Prometheus" prom_has 'http_server_request_duration_seconds_count{service_name="storefront",http_response_status_code="502"} > 0'
 retry "availability SLI reports errors" prom_has 'slo:sli_error:ratio_rate5m{slo="storefront-availability"} > 0'
 curl -fsS -X PUT localhost:8082/admin/faults -d '{"error_rate":0}' >/dev/null
+
+# --- log-based alerts: Loki ruler -> Alertmanager ---------------------------
+# alert_in_am <alertname> <service_name>: Alertmanager holds the alert.
+alert_in_am() {
+  curl -fsS -G "$ALERTMANAGER/api/v2/alerts" --data-urlencode "filter=alertname=\"$1\"" \
+    --data-urlencode "filter=service_name=\"$2\"" | json 'len(d) > 0 or sys.exit(1)'
+}
+# The 21 failed checkouts above each logged an ERROR at the storefront.
+retry "ShopErrorLogBurst (LogQL) fired for storefront and reached Alertmanager" alert_in_am ShopErrorLogBurst storefront
+
+curl -fsS -X PUT localhost:8082/admin/faults -d '{"panic_rate":1}' >/dev/null
+status=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$STOREFRONT/api/checkout" -H 'Content-Type: application/json' \
+  -d '{"customer_id":"smoke-panic","items":[{"product_id":"sku-mug","quantity":1}]}')
+curl -fsS -X PUT localhost:8082/admin/faults -d '{"panic_rate":0}' >/dev/null
+[[ "$status" == 502 ]] || fail "expected 502 with a catalog panic, got $status"
+pass "catalog panic is recovered and surfaces as 502 at the storefront"
+retry "catalog is still healthy after the panic" curl -fsS localhost:8082/healthz
+retry "ShopHandlerPanic (LogQL) fired for catalog and reached Alertmanager" alert_in_am ShopHandlerPanic catalog
 
 echo "smoke test passed"

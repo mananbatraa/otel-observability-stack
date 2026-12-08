@@ -80,6 +80,7 @@ services:
     user: "0"
     volumes:
       - ./deploy/loki/loki.yaml:/etc/loki/loki.yaml:ro
+      - ./deploy/loki/rules:/etc/loki/rules/fake:ro
       - loki-data:/loki
     ports: ["3100:3100"]
 
@@ -89,6 +90,7 @@ services:
       - --config.file=/etc/prometheus/prometheus.yml
       - --enable-feature=exemplar-storage
       - --web.enable-lifecycle
+      - --web.enable-remote-write-receiver   # Loki ruler recording rules
       - --storage.tsdb.retention.time=15d
     volumes:
       - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro

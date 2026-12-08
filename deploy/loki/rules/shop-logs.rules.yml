@@ -1,0 +1,47 @@
+# Loki ruler rules: LogQL alerts and recording rules over the services' logs.
+# Alerts go to the same Alertmanager as the Prometheus alerts (same
+# severity/runbook conventions); recording rules are remote-written to
+# Prometheus so log-derived series sit next to the RED metrics and keep
+# Prometheus retention. Logs arrive over OTLP, so severity_number and
+# severity_text are structured metadata (17+ = ERROR, 21+ = FATAL).
+groups:
+  - name: shop-logs
+    interval: 15s
+    rules:
+      - record: shop:log_records:rate1m
+        expr: |
+          sum by (service_name, severity_text) (
+            rate({service_namespace="shop"}[1m])
+          )
+
+      - alert: ShopErrorLogBurst
+        # A burst of ERROR logs from one service. Catches failures that do
+        # not (yet) show as 5xx: background work, retried calls, swallowed
+        # errors. More than 10 error records in 5 minutes, held for 1 minute.
+        expr: |
+          sum by (service_name) (
+            count_over_time({service_namespace="shop"} | severity_number >= 17 [5m])
+          ) > 10
+        for: 1m
+        labels:
+          severity: ticket
+          source: loki
+        annotations:
+          summary: "{{ $labels.service_name }} logged {{ $value }} errors in 5 minutes"
+          description: "More than 10 ERROR log records from {{ $labels.service_name }} in 5 minutes. Open the Logs row on Shop services overview and follow a TraceID to the failing trace."
+          runbook_url: docs/runbooks.md#shop-error-log-burst
+
+      - alert: ShopHandlerPanic
+        # A recovered panic is always a bug: the request got a 500 and the
+        # handler state may be inconsistent. Any single one pages.
+        expr: |
+          sum by (service_name) (
+            count_over_time({service_namespace="shop"} |= "handler panic" [5m])
+          ) > 0
+        labels:
+          severity: page
+          source: loki
+        annotations:
+          summary: "{{ $labels.service_name }} recovered from a handler panic"
+          description: "{{ $labels.service_name }} logged a recovered panic in the last 5 minutes; the log record carries the panic value, the request path and the trace ID."
+          runbook_url: docs/runbooks.md#shop-handler-panic

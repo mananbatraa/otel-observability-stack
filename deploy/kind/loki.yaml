@@ -59,6 +59,8 @@ sidecar:
     enabled: true
     label: loki_rule
     folder: /rules
+    # The rule ConfigMaps live in the shop's namespace, not Loki's.
+    searchNamespace: ALL
 
 gateway: { enabled: false }
 chunksCache: { enabled: false }

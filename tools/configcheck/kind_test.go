@@ -82,8 +82,9 @@ type lokiValues struct {
 	Sidecar struct {
 		Rules struct {
 			Enabled bool   `yaml:"enabled"`
-			Label   string `yaml:"label"`
-			Folder  string `yaml:"folder"`
+			Label           string `yaml:"label"`
+			Folder          string `yaml:"folder"`
+			SearchNamespace string `yaml:"searchNamespace"`
 		} `yaml:"rules"`
 	} `yaml:"sidecar"`
 }
@@ -156,6 +157,11 @@ func TestKindSidecarsPickUpChartConfigMaps(t *testing.T) {
 	r := loki.Sidecar.Rules
 	if !r.Enabled {
 		t.Fatal("Loki rules sidecar is disabled")
+	}
+	// Found by the kind job: by default the sidecar only watches Loki's own
+	// namespace and never sees the shop's rule ConfigMaps.
+	if r.SearchNamespace != "ALL" {
+		t.Errorf("Loki rules sidecar must search all namespaces, got %q", r.SearchNamespace)
 	}
 	if _, ok := chart.LokiRules.Labels[r.Label]; !ok {
 		t.Errorf("Loki rule ConfigMaps lack the sidecar label %q (have %v)", r.Label, chart.LokiRules.Labels)

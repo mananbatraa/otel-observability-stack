@@ -35,6 +35,8 @@ jobs:
           kubectl get pods -A -o wide
           kubectl get events -A --sort-by=.lastTimestamp | tail -60
           kubectl get prometheusrules,servicemonitors -A
+          kubectl -n observability exec loki-0 -c loki -- find /rules || true
+          kubectl -n observability exec loki-0 -c loki -- wget -qO- localhost:3100/loki/api/v1/rules || true
           for ns in shop observability; do
             for p in $(kubectl -n "$ns" get pods -o name); do
               echo "----- $ns $p"; kubectl -n "$ns" logs "$p" --all-containers --tail=60 || true

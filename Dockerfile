@@ -13,5 +13,7 @@ FROM gcr.io/distroless/static-debian12:nonroot
 ARG VERSION=dev
 ENV SERVICE_VERSION=${VERSION}
 COPY --from=build /out/app /app
-USER nonroot:nonroot
+# Numeric UID (distroless "nonroot"): Kubernetes can only enforce
+# runAsNonRoot for an image whose USER is numeric.
+USER 65532:65532
 ENTRYPOINT ["/app"]

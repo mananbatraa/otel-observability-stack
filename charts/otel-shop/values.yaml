@@ -110,6 +110,10 @@ grafanaDashboards:
 
 podSecurityContext:
   runAsNonRoot: true
+  # Explicit IDs so runAsNonRoot can be verified for any image (the kubelet
+  # rejects a non-numeric image USER such as distroless "nonroot").
+  runAsUser: 65532
+  runAsGroup: 65532
   seccompProfile:
     type: RuntimeDefault
 

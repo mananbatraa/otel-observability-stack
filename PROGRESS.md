@@ -96,9 +96,46 @@ configcheck tests; 3 logqlcheck tests; 12 promtool groups; smoke 28 checks
 pass on a fresh compose stack; golangci-lint 0 issues (both modules);
 helm lint --strict clean; `loki -verify-config` passes.
 
+## Run 4 - Dec 8, 10:40 AM
+
+Done:
+- `Kubernetes` CI workflow (`.github/workflows/kind.yml`): kind cluster,
+  `scripts/kind-up.sh` installs kube-prometheus-stack 82.16.0, Tempo chart
+  1.24.4 (Tempo 2.9.0) and Loki chart 6.55.0 (Loki 3.6.0) from their OCI
+  registries with values in `deploy/kind/`, builds + side-loads the four
+  images and installs otel-shop; `scripts/kind-smoke.sh` port-forwards
+  everything to the compose ports, checks the operator loaded every
+  PrometheusRule group, ServiceMonitor targets are up and the Grafana
+  sidecar imported the dashboards into *OTel Stack*, then runs
+  `scripts/smoke.sh` (28 checks) against the cluster. ~8 min. Green on
+  7fa0f40.
+- Two real bugs the job found and fixed: (1) service pods were stuck in
+  CreateContainerConfigError: runAsNonRoot cannot be verified for
+  distroless's named `nonroot` user -> image `USER 65532:65532` and chart
+  `runAsUser/runAsGroup: 65532`; (2) the Loki rules sidecar only watched
+  its own namespace -> `sidecar.rules.searchNamespace: ALL`.
+- `tools/configcheck/kind_test.go`: 5 tests pinning the joins between the
+  kind values and the chart (datasource UIDs = compose's, sidecar labels /
+  namespaces / folder annotation, ruler local dir + `fake` tenant = chart
+  annotation, ruler Alertmanager + remote-write URLs, collector endpoints,
+  numeric non-root UID).
+- README: Kubernetes badge, "Whole stack on kind" section, test table row.
+
+Test status: 48 Go tests (55 with subtests) pass with `-race`; 11
+configcheck tests; 3 logqlcheck tests; golangci-lint 0 issues (all
+modules); helm lint --strict clean; kind job 31 checks pass in CI
+(3 Kubernetes-specific + 28 smoke).
+
+Local notes: kind cannot run in this sandbox (runc inside the kind node
+fails), and the Helm chart repos / ghcr chart blobs are blocked by the
+proxy, so the kind job was developed against CI. Chart versions were found
+via the ghcr.io tags API (`/v2/<repo>/tags/list`), which is reachable.
+
 ## Next steps
 
-1. kind-based CI job: install the chart with kube-prometheus-stack, Tempo,
-   Loki and check the PrometheusRules load and dashboards appear.
-2. Final polish: README read-through, refresh the overview screenshot
-   (service map + logs row), CI badge check.
+1. Run 5: scale-out tail sampling in the chart (a `loadbalancing`
+   exporter tier routing by trace ID in front of N sampling collectors,
+   lifting the replicas=1 limit) and prove it in the kind job; Grafana
+   datasource health checks (`/api/datasources/uid/<uid>/health`).
+2. Run 6 (final): README read-through, refresh the overview screenshot
+   (service map + logs row), check both badges.

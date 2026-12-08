@@ -1,6 +1,7 @@
 # otel-observability-stack
 
 [![CI](https://github.com/mananbatraa/otel-observability-stack/actions/workflows/ci.yml/badge.svg)](https://github.com/mananbatraa/otel-observability-stack/actions/workflows/ci.yml)
+[![Kubernetes](https://github.com/mananbatraa/otel-observability-stack/actions/workflows/kind.yml/badge.svg)](https://github.com/mananbatraa/otel-observability-stack/actions/workflows/kind.yml)
 
 A small shop built from three Go microservices, instrumented end to end
 with **OpenTelemetry** (traces, metrics, logs, context and baggage
@@ -151,6 +152,35 @@ sidecar. It expects the prometheus-operator CRDs (kube-prometheus-stack)
 and Tempo/Loki from their upstream charts; disable the CRD objects with
 `--set collector.serviceMonitor.enabled=false,prometheusRule.enabled=false`.
 
+#### Whole stack on kind
+
+```bash
+./scripts/kind-up.sh      # kind cluster + kube-prometheus-stack, Tempo, Loki, otel-shop (~5 min)
+./scripts/kind-smoke.sh   # port-forwards, then the same smoke test as compose
+```
+
+`kind-up.sh` installs the upstream charts at pinned versions from their
+OCI registries with the values in `deploy/kind/`, builds the four images
+and side-loads them into the cluster. Every join between the charts is
+configuration, so each one is checked twice: statically by
+`tools/configcheck` (datasource UIDs match what the dashboards use, the
+Grafana and Loki sidecars watch every namespace and select the chart's
+ConfigMap labels, the Loki rules land in the ruler's `fake` tenant
+directory, the ruler's Alertmanager and remote-write URLs, the collector's
+Tempo/Loki endpoints), and live by the `Kubernetes` CI workflow, which
+runs both scripts on every push. On top of the compose smoke test it
+checks that the operator's Prometheus loaded every `PrometheusRule` group,
+that the collector's `ServiceMonitor` targets are up, and that the Grafana
+sidecar put the dashboards in the *OTel Stack* folder. The whole job takes
+about 8 minutes.
+
+The job paid for itself on its first two runs: the service pods could not
+start under `runAsNonRoot` because distroless's `nonroot` user is a name
+the kubelet cannot verify (fixed with a numeric UID in the image and the
+chart), and Loki's rules sidecar only watched its own namespace, so the
+LogQL alerts never loaded. Neither shows up in `helm lint`, `kubeconform`
+or compose.
+
 ## Configuration
 
 All services read the same environment variables:
@@ -287,16 +317,17 @@ On Kubernetes the chart ships the same file as a ConfigMap labelled
 | --- | --- | --- |
 | Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, an injected catalog panic is recovered, logged with the trace ID and leaves stock untouched, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
 | Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
-| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired; tail sampling sits after spanmetrics and before Tempo with the four policies; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists | `tools/configcheck` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired; tail sampling sits after spanmetrics and before Tempo with the four policies; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID) | `tools/configcheck` |
 | LogQL tests | every Loki rule and dashboard Loki query parses with Loki 3.6's parser; ruler rules are metric queries; stream selectors only use labels Loki indexes for OTLP; alerts have severity, `source="loki"` and a runbook anchor; the panic alert matches the message the server logs; dashboards only graph log series a recording rule produces | `tools/logqlcheck` |
 | promtool | 12 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet | `deploy/prometheus/tests` |
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
 | Static checks | `promtool check`, `amtool check-config`, `loki -verify-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
+| Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards (31 checks) | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
 | Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned; faults move the SLI; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` |
 
 ```bash
 go test -race ./...                                  # 48 tests (55 with subtests)
-(cd tools/configcheck && go test ./...)              # 6 tests
+(cd tools/configcheck && go test ./...)              # 11 tests
 (cd tools/logqlcheck && go test ./...)               # 3 tests
 docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
   prom/prometheus:v3.5.0 test rules slo_test.yml alerts_test.yml
@@ -343,10 +374,11 @@ docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
 cmd/                 storefront, orders, catalog, loadgen
 internal/            services, telemetry, httpserver, faults, config, e2e tests
 deploy/              collector, prometheus (rules + tests), alertmanager,
-                     tempo, loki (+ ruler rules), grafana (provisioning + dashboards), k8s
+                     tempo, loki (+ ruler rules), grafana (provisioning + dashboards), k8s,
+                     kind (values for the upstream charts)
 charts/otel-shop     Helm chart
 tools/configcheck    config validation tests (own module: Prometheus deps)
 tools/logqlcheck     LogQL validation tests (own module: Loki pins an older Prometheus)
-scripts/             generators, smoke test, local image build
+scripts/             generators, smoke tests (compose, kind), kind install, local image build
 docs/runbooks.md     one section per alert
 ```

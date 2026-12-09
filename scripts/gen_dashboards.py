@@ -244,7 +244,7 @@ def services_overview() -> dict[str, Any]:
     }
     return dashboard("shop-overview", "Shop services overview",
                      "RED metrics, dependencies, business KPIs, runtime and logs for one service.",
-                     L, [query_var("service", "Service", 'label_values(target_info{service_namespace="shop"}, service_name)'), level])
+                     L, [query_var("service", "Service", 'label_values(http_server_request_duration_seconds_count{service_namespace="shop"}, service_name)'), level])
 
 
 # --------------------------------------------------------------------------

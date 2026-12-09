@@ -7,9 +7,15 @@ tests:
   - name: a service that stops reporting pages
     interval: 1m
     input_series:
-      - series: 'target_info{service_name="orders",service_namespace="shop"}'
+      - series: 'go_memory_used_bytes{service_name="orders",service_namespace="shop",go_memory_type="stack"}'
         values: '1x20'
-      - series: 'target_info{service_name="storefront",service_namespace="shop"}'
+      - series: 'go_memory_used_bytes{service_name="orders",service_namespace="shop",go_memory_type="other"}'
+        values: '1x20'
+      - series: 'go_memory_used_bytes{service_name="storefront",service_namespace="shop",go_memory_type="stack"}'
+        values: '1x40'
+      # What the collector's Prometheus exporter really emits for target_info:
+      # the service identity is in job, not in service_* labels.
+      - series: 'target_info{job="shop/storefront",instance="c43c8d8b4a92"}'
         values: '1x40'
     alert_rule_test:
       - eval_time: 32m

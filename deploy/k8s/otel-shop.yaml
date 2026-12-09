@@ -1176,10 +1176,10 @@ data:
             },
             "query": {
               "qryType": 1,
-              "query": "label_values(target_info{service_namespace=\"shop\"}, service_name)",
+              "query": "label_values(http_server_request_duration_seconds_count{service_namespace=\"shop\"}, service_name)",
               "refId": "PrometheusVariableQueryEditor-VariableQuery"
             },
-            "definition": "label_values(target_info{service_namespace=\"shop\"}, service_name)",
+            "definition": "label_values(http_server_request_duration_seconds_count{service_namespace=\"shop\"}, service_name)",
             "refresh": 2,
             "sort": 1,
             "multi": false,
@@ -3728,8 +3728,8 @@ spec:
           runbook_url: docs/runbooks.md#service-telemetry-missing
           summary: '{{ $labels.service_name }} stopped sending telemetry'
         expr: |
-          count by (service_name) (target_info{service_namespace="shop"} offset 10m)
-          unless count by (service_name) (target_info{service_namespace="shop"})
+          count by (service_name) (go_memory_used_bytes{service_namespace="shop"} offset 10m)
+          unless count by (service_name) (go_memory_used_bytes{service_namespace="shop"})
         for: 3m
         labels:
           severity: page

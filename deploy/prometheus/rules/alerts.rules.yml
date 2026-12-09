@@ -7,9 +7,13 @@ groups:
       - alert: ShopServiceTelemetryMissing
         # The service reported 10 minutes ago and has stopped since: it is
         # down, or its OTLP export is broken. Either way we are blind to it.
+        # Every service exports Go runtime metrics, and those carry the
+        # resource attributes as labels. target_info does not: the collector's
+        # Prometheus exporter turns service.namespace/service.name into its
+        # job label instead, so a target_info{service_name=...} alert never fires.
         expr: |
-          count by (service_name) (target_info{service_namespace="shop"} offset 10m)
-          unless count by (service_name) (target_info{service_namespace="shop"})
+          count by (service_name) (go_memory_used_bytes{service_namespace="shop"} offset 10m)
+          unless count by (service_name) (go_memory_used_bytes{service_namespace="shop"})
         for: 3m
         labels:
           severity: page

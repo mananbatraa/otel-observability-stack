@@ -114,6 +114,25 @@ grafana_ready() {
 }
 retry "Grafana has datasources and dashboards" grafana_ready
 
+# The overview's Service variable must list the services, or every panel
+# that filters on it shows "No data". Run its label_values() selector the
+# way Grafana does, through the datasource proxy.
+service_variable_lists_services() {
+  local sel
+  sel=$(curl -fsS "$GRAFANA/api/dashboards/uid/shop-overview" | json '
+__import__("re").match(r"label_values\((.*), service_name\)",
+  next(v for v in d["dashboard"]["templating"]["list"] if v["name"] == "service")["definition"]).group(1)') &&
+  curl -fsS -G "$GRAFANA/api/datasources/proxy/uid/prometheus/api/v1/label/service_name/values" \
+    --data-urlencode "match[]=$sel" | json '{"storefront","orders","catalog"} <= set(d["data"]) or sys.exit(1)'
+}
+retry "overview dashboard's Service variable lists storefront, orders and catalog" service_variable_lists_services
+# ShopServiceTelemetryMissing compares this per-service count with 10m ago.
+every_service_reports() {
+  curl -fsS -G "$PROM/api/v1/query" --data-urlencode 'query=count by (service_name) (go_memory_used_bytes{service_namespace="shop"})' |
+    json '{"storefront","orders","catalog","loadgen"} <= {r["metric"]["service_name"] for r in d["data"]["result"]} or sys.exit(1)'
+}
+retry "every service is visible to ShopServiceTelemetryMissing" every_service_reports
+
 # Grafana can reach every backend through its datasources (not just that
 # they are provisioned): the built-in health check where the plugin has
 # one, the datasource proxy for Tempo, and Grafana's alerting API (the

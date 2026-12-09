@@ -105,6 +105,30 @@ func checkKnown(t *testing.T, where string, e parser.Expr) {
 			t.Errorf("%s: queries unknown metric %q", where, n)
 		}
 	}
+	checkTargetInfo(t, where, e)
+}
+
+// checkTargetInfo rejects selectors that filter target_info by a resource
+// attribute label. resource_to_telemetry_conversion copies resource
+// attributes onto every metric except target_info: there the Prometheus
+// exporter turns service.namespace/service.name into job and
+// service.instance.id into instance, so target_info{service_name="x"}
+// matches nothing. (ShopServiceTelemetryMissing and the overview's Service
+// variable both did this; promtool tests with hand-written series passed.)
+func checkTargetInfo(t *testing.T, where string, e parser.Expr) {
+	t.Helper()
+	parser.Inspect(e, func(n parser.Node, _ []parser.Node) error {
+		vs, ok := n.(*parser.VectorSelector)
+		if !ok || vs.Name != "target_info" {
+			return nil
+		}
+		for _, m := range vs.LabelMatchers {
+			if strings.HasPrefix(m.Name, "service_") {
+				t.Errorf("%s: target_info has no %s label (the exporter maps it to job); select on a metric that carries resource labels", where, m.Name)
+			}
+		}
+		return nil
+	})
 }
 
 func TestAlertRulesParseAndUseKnownMetrics(t *testing.T) {

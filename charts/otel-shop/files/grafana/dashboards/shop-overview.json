@@ -26,10 +26,10 @@
         },
         "query": {
           "qryType": 1,
-          "query": "label_values(target_info{service_namespace=\"shop\"}, service_name)",
+          "query": "label_values(http_server_request_duration_seconds_count{service_namespace=\"shop\"}, service_name)",
           "refId": "PrometheusVariableQueryEditor-VariableQuery"
         },
-        "definition": "label_values(target_info{service_namespace=\"shop\"}, service_name)",
+        "definition": "label_values(http_server_request_duration_seconds_count{service_namespace=\"shop\"}, service_name)",
         "refresh": 2,
         "sort": 1,
         "multi": false,

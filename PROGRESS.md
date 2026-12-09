@@ -131,11 +131,54 @@ fails), and the Helm chart repos / ghcr chart blobs are blocked by the
 proxy, so the kind job was developed against CI. Chart versions were found
 via the ghcr.io tags API (`/v2/<repo>/tags/list`), which is reachable.
 
+## Run 5 - Dec 8, 4:40 PM
+
+Done:
+- Scale-out collector topology. `deploy/otel-collector/gateway.yaml`:
+  gateways export SDK metrics and logs directly and send traces through
+  the `loadbalancing` exporter (`routing_key: traceID`, DNS resolver on
+  `SAMPLER_HOSTNAME`). Samplers run `config.yaml` merged with
+  `deploy/otel-collector/sampler.yaml` (traces on `otlp/loadbalanced`,
+  so `receiver="otlp"` counts the edge once). Every collector tags its
+  metrics with `collector.instance` (host name) because several targets
+  now export the same series under honoured job/instance labels.
+- `docker-compose.scale-out.yml` (2 gateways as `otel-collector`, 2
+  samplers); Prometheus discovers all collectors through DNS
+  (`otel-collector-metrics` alias, `dns_sd_configs`).
+- Chart `collector.scaleOut.{enabled,gateways,samplers}`: gateway tier
+  keeps the `<release>-collector` Service, samplers behind a headless
+  `<release>-collector-sampler` Service; shared `otel-shop.collector`
+  template; ServiceMonitor selects both tiers. kind values enable it
+  (2+2); `kind-smoke.sh` expects 2 targets per collector pod and runs
+  `scripts/scale-out-check.sh`.
+- `scripts/scale-out-check.sh`: every gateway resolved every sampler,
+  every sampler gets spans and exports span metrics, no failed backend
+  sends, and fewer than 50% of service-graph edges expire unpaired.
+  Measured: single collector ~9%, traceID routing ~13%, deliberately
+  broken `routing_key: service` 91-93% (the check fails, verified).
+- Alerts `OTelCollectorTraceAffinityBroken` (ticket, unpaired edge ratio
+  > 50% for 15m) and `OTelCollectorLoadBalancerNoBackends` (page) with
+  promtool tests and runbooks; pipeline dashboard *Scale-out* row;
+  "accepted" panels count `receiver="otlp"` only.
+- Smoke test: Grafana datasource health (Prometheus/Loki health API,
+  Tempo and Alertmanager through the datasource proxy). 32 checks.
+- CI: compose smoke is a matrix (single, scale-out + scale-out checks);
+  `otelcol validate` for gateway and merged sampler configs; kubeconform
+  on the scale-out render.
+- configcheck `scaleout_test.go`: 5 tests (merge semantics, merged
+  sampler wiring, gateway routing/port, compose DNS discovery, kind runs
+  scale-out).
+
+Test status: 48 Go tests (55 with subtests) pass with `-race`; 16
+configcheck tests; 3 logqlcheck tests; 15 promtool groups; smoke 32
+checks pass locally on both compose topologies, scale-out check passes;
+golangci-lint 2.15 0 issues (all modules); helm lint --strict clean
+(default and scale-out); `otelcol validate` passes for all three configs.
+The kind job (scale-out on Kubernetes) can only run in CI.
+
 ## Next steps
 
-1. Run 5: scale-out tail sampling in the chart (a `loadbalancing`
-   exporter tier routing by trace ID in front of N sampling collectors,
-   lifting the replicas=1 limit) and prove it in the kind job; Grafana
-   datasource health checks (`/api/datasources/uid/<uid>/health`).
-2. Run 6 (final): README read-through, refresh the overview screenshot
-   (service map + logs row), check both badges.
+1. Run 6 (final): check the kind job with scale-out is green (fix from job
+   logs if not), README read-through, refresh the overview screenshot
+   (service map + logs row) and add one of the pipeline dashboard's
+   Scale-out row, check both badges.

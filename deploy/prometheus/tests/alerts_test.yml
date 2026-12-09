@@ -137,3 +137,58 @@ tests:
       - eval_time: 25m
         alertname: OTelCollectorTailSamplingDroppedEarly
         exp_alerts: []
+
+  - name: trace affinity broken (most service-graph edges expire unpaired)
+    interval: 1m
+    input_series:
+      - series: 'otelcol_connector_servicegraph_total_edges_total{instance="sampler-a:8888"}'
+        values: '0+100x40'
+      - series: 'otelcol_connector_servicegraph_expired_edges_total{instance="sampler-a:8888"}'
+        values: '0+90x40'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: OTelCollectorTraceAffinityBroken
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: OTelCollectorTraceAffinityBroken
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+            exp_annotations:
+              summary: "90% of service-graph edges expire unpaired"
+              description: "Spans of one trace are reaching different collectors: tail-sampling decisions and the service graph are made on partial traces."
+              runbook_url: docs/runbooks.md#otel-collector-trace-affinity-broken
+
+  - name: trace affinity healthy (normal share of root spans expiring)
+    interval: 1m
+    input_series:
+      - series: 'otelcol_connector_servicegraph_total_edges_total{instance="sampler-a:8888"}'
+        values: '0+100x40'
+      - series: 'otelcol_connector_servicegraph_expired_edges_total{instance="sampler-a:8888"}'
+        values: '0+13x40'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: OTelCollectorTraceAffinityBroken
+        exp_alerts: []
+
+  - name: gateway lost its samplers
+    interval: 1m
+    input_series:
+      - series: 'otelcol_loadbalancer_num_backends{instance="gw-a:8888",resolver="dns"}'
+        values: '2 2 2 0x10'
+      - series: 'otelcol_loadbalancer_num_backends{instance="gw-b:8888",resolver="dns"}'
+        values: '2x13'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: OTelCollectorLoadBalancerNoBackends
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: OTelCollectorLoadBalancerNoBackends
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              instance: gw-a:8888
+            exp_annotations:
+              summary: "Collector gateway gw-a:8888 has no sampler backends"
+              description: "The loadbalancing exporter resolved no sampler endpoints; every trace this gateway receives is being dropped."
+              runbook_url: docs/runbooks.md#otel-collector-load-balancer-no-backends

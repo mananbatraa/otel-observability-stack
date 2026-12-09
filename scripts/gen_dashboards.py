@@ -299,7 +299,9 @@ def pipeline_dashboard() -> dict[str, Any]:
     L.row("OpenTelemetry Collector")
     for sig, name in (("spans", "Spans"), ("metric_points", "Metric points"), ("log_records", "Log records")):
         L.add(timeseries(f"{name}: accepted / refused / failed", [
-            target(f"sum(rate(otelcol_receiver_accepted_{sig}_total[$__rate_interval]))", "accepted", "A"),
+            # receiver="otlp" is the edge: in the scale-out topology the
+            # samplers' otlp/loadbalanced receiver sees the same spans again.
+            target(f'sum(rate(otelcol_receiver_accepted_{sig}_total{{receiver="otlp"}}[$__rate_interval]))', "accepted", "A"),
             target(f"sum(rate(otelcol_receiver_refused_{sig}_total[$__rate_interval]))", "refused", "B"),
             target(f"sum by (exporter) (rate(otelcol_exporter_send_failed_{sig}_total[$__rate_interval]))", "failed {{exporter}}", "C"),
         ], unit="cps"), w=8)
@@ -325,6 +327,22 @@ def pipeline_dashboard() -> dict[str, Any]:
         target("sum(rate(otelcol_processor_tail_sampling_sampling_trace_dropped_too_early_total[$__rate_interval]))",
                "dropped early /s", "B"),
     ], desc="In-memory traces near num_traces, or any early drops, mean the sampler is undersized."), w=24)
+
+    L.row("Scale-out (gateways -> samplers, routed by trace ID)")
+    L.add(timeseries("Spans per sampler", [target(
+        'sum by (instance) (rate(otelcol_receiver_accepted_spans_total{receiver="otlp/loadbalanced"}[$__rate_interval]))',
+        "{{instance}}")], unit="cps",
+        desc="Scale-out topology only (empty with a single collector). "
+             "Trace IDs hash evenly, so the samplers should take similar shares."), w=8)
+    L.add(timeseries("Sampler backends per gateway", [target(
+        "min by (instance) (otelcol_loadbalancer_num_backends)", "{{instance}}")], min_=0,
+        desc="Sampler endpoints each gateway's DNS resolver found; every gateway must see the same set."), w=8)
+    L.add(timeseries("Service-graph edges expiring unpaired", [target(
+        "sum(rate(otelcol_connector_servicegraph_expired_edges_total[5m]))"
+        " / clamp_min(sum(rate(otelcol_connector_servicegraph_total_edges_total[5m])), 1e-9)",
+        "unpaired")], unit="percentunit", min_=0, max_=1,
+        desc="~10-15% is normal (root spans). Most edges unpaired means one trace's spans reach "
+             "different collectors: OTelCollectorTraceAffinityBroken."), w=8)
 
     L.row("Backends")
     L.add(timeseries("Scrape targets up", [target("up", "{{job}}")], min_=0, max_=1), w=12)

@@ -108,8 +108,44 @@ evicted before a decision and are lost, errors included.
    at its ceiling and *dropped before decision* above zero confirm it.
 2. Raise `num_traces` (memory grows roughly linearly) or shorten
    `decision_wait` if traces finish well inside it (check p99 latency).
-3. If the collector is also near its memory limit, scale out with a
-   trace-ID-aware `loadbalancing` exporter tier.
+3. If the collector is also near its memory limit, scale out: the chart's
+   `collector.scaleOut` (gateways with a trace-ID `loadbalancing` exporter
+   in front of N samplers) splits traces, and memory, across samplers.
+
+## otel-collector-trace-affinity-broken
+
+`OTelCollectorTraceAffinityBroken` (ticket): more than half of the edges
+the `servicegraph` connector opens expire before their other half (the
+client span of a call, or its server span) arrives. With one collector,
+or gateways routing by trace ID, that share stays around 10-15% (root
+spans from uninstrumented clients, batches that straddle the 5s store
+TTL). A high share means one trace's spans are spread over several
+collectors, so every sampler decides on fragments: errors in one fragment
+do not keep the rest, and service-graph edges go missing.
+
+1. **Telemetry pipeline** -> *Scale-out* row: are spans reaching the
+   samplers only through the gateways (`receiver="otlp/loadbalanced"`)?
+   A sampler that also takes `otlp` traffic directly means a service is
+   pointed at the samplers instead of the gateways.
+2. Check the gateway config: `routing_key` must be `traceID`, and every
+   gateway must resolve the same sampler set (*Sampler backends per
+   gateway*). A gateway with a stale DNS answer routes differently.
+3. A rollout of the samplers reshuffles part of the hash ring for a few
+   seconds; the alert waits 15 minutes so that does not trigger it.
+
+## otel-collector-load-balancer-no-backends
+
+`OTelCollectorLoadBalancerNoBackends` (page): a gateway's `loadbalancing`
+exporter resolved zero sampler endpoints, so it drops every trace it
+receives (metrics and logs are unaffected; they do not go through the
+samplers).
+
+1. `kubectl -n shop get endpoints otel-shop-collector-sampler`: no
+   addresses means no sampler pod is Ready (check its events and logs).
+2. If samplers are Ready, the gateway's `SAMPLER_HOSTNAME` must be the
+   headless Service's name; a ClusterIP Service resolves to one virtual IP
+   and silently disables trace-ID routing, so it must stay headless.
+3. Recovery is automatic: the resolver re-queries DNS every 5 seconds.
 
 ## shop-error-log-burst
 

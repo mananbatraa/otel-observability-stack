@@ -191,7 +191,10 @@ All services read the same environment variables:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `localhost:4317` | Collector address (standard OTel variable) |
+| `OTEL_SERVICE_NAME` | per service | `service.name` resource attribute |
 | `OTEL_RESOURCE_ATTRIBUTES` | | Extra resource attributes, merged last |
+| `SERVICE_VERSION` | `dev` | `service.version` resource attribute |
+| `DEPLOYMENT_ENVIRONMENT` | `local` | `deployment.environment.name` resource attribute |
 | `TELEMETRY_EXPORTER` | `otlp` | `otlp` or `none` |
 | `TRACE_SAMPLE_RATIO` | `1` | Parent-based ratio for root spans |
 | `METRIC_EXPORT_INTERVAL` | `10s` | Metric push interval |
@@ -199,11 +202,28 @@ All services read the same environment variables:
 | `ADDR` | per service | Listen address |
 | `FAULT_ERROR_RATE`, `FAULT_LATENCY` | `0` | Initial fault injection |
 | `SHUTDOWN_DRAIN_DELAY` | `0s` | Keep serving after readiness flips (chart: 5s) |
+| `SHUTDOWN_TIMEOUT` | `10s` | Deadline for in-flight requests and telemetry flush on shutdown |
 | `CATALOG_URL`, `ORDERS_URL` | localhost | Downstream services |
 | `PAYMENT_DECLINE_RATE` | `0.03` | orders: simulated gateway decline rate |
+| `RESTOCK_INTERVAL` | `30s` | catalog: how often stock is topped back up to its initial level |
 
-The collector reads `TAIL_SAMPLING_PERCENT` (default `10`; Helm value
-`collector.tailSamplingPercent`), the share of ordinary traces Tempo keeps.
+The load generator takes flags, each with an environment fallback:
+
+| Variable | Flag | Default | Meaning |
+| --- | --- | --- | --- |
+| `TARGET_URL` | `-target` | `http://localhost:8080` | Storefront base URL |
+| `RPS` | `-rps` | `10` | Arrival rate per second (open loop) |
+| `DURATION` | `-duration` | `0` | Run time, `0` runs until interrupted |
+| `CHECKOUT_RATIO` | `-checkout-ratio` | `0.3` | Share of requests that check out |
+
+The collector configs read:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `TAIL_SAMPLING_PERCENT` | `10` | Share of ordinary traces Tempo keeps (Helm: `collector.tailSamplingPercent`) |
+| `TEMPO_OTLP_ENDPOINT` | | Tempo OTLP/gRPC address (Helm: `collector.tempoEndpoint`) |
+| `LOKI_OTLP_ENDPOINT` | | Loki OTLP/HTTP base URL (Helm: `collector.lokiEndpoint`) |
+| `SAMPLER_HOSTNAME` | | Gateways only: DNS name that resolves to every sampler (a headless Service on Kubernetes) |
 
 ## Tail sampling
 
@@ -332,6 +352,8 @@ go test ./internal/e2e -run '^$' -bench InstrumentationOverhead -benchmem -count
 | `OTelCollectorExportFailures` | ticket | an exporter keeps failing |
 | `OTelCollectorRefusingData` | page | the collector is rejecting telemetry |
 | `OTelCollectorTailSamplingDroppedEarly` | ticket | the tail sampler evicts traces before deciding |
+| `OTelCollectorTraceAffinityBroken` | ticket | over half of service-graph edges expire unpaired for 15 min (scale-out routing is splitting traces) |
+| `OTelCollectorLoadBalancerNoBackends` | page | a gateway resolves no sampler for 2 min, so traces are dropped |
 | `ShopErrorLogBurst` (Loki) | ticket | a service logs > 10 ERROR records in 5 min, for 1 min |
 | `ShopHandlerPanic` (Loki) | page | any recovered handler panic in the last 5 min |
 
@@ -375,7 +397,7 @@ On Kubernetes the chart ships the same file as a ConfigMap labelled
 | --- | --- | --- |
 | Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, an injected catalog panic is recovered, logged with the trace ID and leaves stock untouched, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
 | Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
-| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID) | `tools/configcheck` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read | `tools/configcheck` |
 | LogQL tests | every Loki rule and dashboard Loki query parses with Loki 3.6's parser; ruler rules are metric queries; stream selectors only use labels Loki indexes for OTLP; alerts have severity, `source="loki"` and a runbook anchor; the panic alert matches the message the server logs; dashboards only graph log series a recording rule produces | `tools/logqlcheck` |
 | promtool | 15 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet | `deploy/prometheus/tests` |
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
@@ -385,7 +407,7 @@ On Kubernetes the chart ships the same file as a ConfigMap labelled
 
 ```bash
 go test -race ./...                                  # 48 tests (55 with subtests)
-(cd tools/configcheck && go test ./...)              # 16 tests
+(cd tools/configcheck && go test ./...)              # 18 tests
 (cd tools/logqlcheck && go test ./...)               # 3 tests
 docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
   prom/prometheus:v3.5.0 test rules slo_test.yml alerts_test.yml

@@ -25,8 +25,10 @@ the Helm chart.
 - **Logs joined to traces.** `slog` writes JSON to stdout *and* ships the
   same record over OTLP with trace and span IDs. Loki stores `trace_id` as
   structured metadata, and Grafana links each log line to its trace.
-- **Metrics with exemplars.** Histograms carry trace IDs; click a dot on a
-  latency graph to open the slow trace.
+- **Exemplars that always open a trace.** Latency graphs carry trace IDs;
+  click a dot to open that trace. The exemplars are recorded *after* tail
+  sampling, so every one names a trace Tempo stored (before this, 3 in 4
+  led to "trace not found"; see [Exemplars and tail sampling](#exemplars-and-tail-sampling)).
 - **Traces turned into metrics.** The collector's `spanmetrics` and
   `servicegraph` connectors produce RED metrics and service-graph edges.
 - **Tail sampling that keeps the right traces.** Metrics are computed from
@@ -198,6 +200,7 @@ All services read the same environment variables:
 | `TELEMETRY_EXPORTER` | `otlp` | `otlp` or `none` |
 | `TRACE_SAMPLE_RATIO` | `1` | Parent-based ratio for root spans |
 | `METRIC_EXPORT_INTERVAL` | `10s` | Metric push interval |
+| `OTEL_METRICS_EXEMPLAR_FILTER` | `trace_based` (compose, chart: `always_off`) | Standard OTel variable; off because the collector records exemplars after tail sampling |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `ADDR` | per service | Listen address |
 | `FAULT_ERROR_RATE`, `FAULT_LATENCY` | `0` | Initial fault injection |
@@ -249,9 +252,40 @@ every failed trace is kept:
 ![Tail sampling row of the Telemetry pipeline dashboard](docs/images/tail-sampling.png)
 
 `OTelCollectorTailSamplingDroppedEarly` tickets when the sampler evicts
-traces before deciding (`num_traces` too small for the traffic). A clicked
-exemplar can still point at a dropped trace when the request was fast and
-successful; the ones worth clicking (slow, failed) are always kept.
+traces before deciding (`num_traces` too small for the traffic).
+
+### Exemplars and tail sampling
+
+An exemplar is a trace ID attached to a histogram bucket, and Grafana draws
+it as a dot that opens the trace. Recorded the usual way, by the SDK when
+the request ends, it is chosen before the collector decides which traces to
+keep, so most dots pointed at traces Tempo never stored. Measured on the
+compose stack at the default load: **19 of 72 exemplar trace IDs (26%)
+resolved in Tempo**.
+
+Now exemplars come from one place, after the sampling decision:
+
+- `spanmetrics/exemplars`, a second spanmetrics connector, is fed by the
+  `traces/sampled` pipeline next to the Tempo exporter, so every exemplar
+  it emits names a trace that was exported. Its series use their own
+  namespace (`traces_kept_duration_seconds_*`) and seconds, the unit of the
+  latency panels.
+- The services set `OTEL_METRICS_EXEMPLAR_FILTER=always_off`, and the
+  pre-sampling `spanmetrics` connector has exemplars disabled.
+- The overview's latency panel takes its exemplars from a fourth query on
+  the kept-trace histogram, hidden from the graph, legend and tooltip:
+  kept traces are mostly errors and slow requests, so their percentiles
+  are biased and only the dots are shown.
+
+After the change: **44 of 44 (100%) resolved**, and every exemplar in
+Prometheus comes from the kept-trace histogram. The smoke test asserts it
+on every run (every shop exemplar's trace ID is fetched from Tempo; it
+fails within seconds if a service records exemplars again), and
+`tools/configcheck/exemplars_test.go` pins the wiring: only the
+post-sampling connector emits exemplars (single and scale-out sampler
+configs), both deployments switch SDK exemplars off, every dashboard
+exemplar query reads the kept-trace histogram and hides its series, and
+no recording or alert rule reads the biased `traces_kept_*` series.
 
 ### Scaling out the collector
 
@@ -403,17 +437,17 @@ On Kubernetes the chart ships the same file as a ConfigMap labelled
 | --- | --- | --- |
 | Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, an injected catalog panic is recovered, logged with the trace ID and leaves stock untouched, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
 | Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
-| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read | `tools/configcheck` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; exemplars come only from the post-sampling spanmetrics connector, SDK exemplars are off and dashboards read exemplars only from kept traces; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read | `tools/configcheck` |
 | LogQL tests | every Loki rule and dashboard Loki query parses with Loki 3.6's parser; ruler rules are metric queries; stream selectors only use labels Loki indexes for OTLP; alerts have severity, `source="loki"` and a runbook anchor; the panic alert matches the message the server logs; dashboards only graph log series a recording rule produces | `tools/logqlcheck` |
 | promtool | 15 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet | `deploy/prometheus/tests` |
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
 | Static checks | `promtool check`, `amtool check-config`, `loki -verify-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
 | Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards, then the scale-out checks against 2 gateways and 2 samplers behind a headless Service | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
-| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned, every datasource reaches its backend and the overview's Service variable lists the services; faults move the SLI; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (33 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
+| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned, every datasource reaches its backend and the overview's Service variable lists the services; faults move the SLI; every exemplar's trace ID resolves in Tempo; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (35 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
 
 ```bash
 go test -race ./...                                  # 48 tests (55 with subtests)
-(cd tools/configcheck && go test ./...)              # 18 tests
+(cd tools/configcheck && go test ./...)              # 22 tests
 (cd tools/logqlcheck && go test ./...)               # 3 tests
 docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
   prom/prometheus:v3.5.0 test rules slo_test.yml alerts_test.yml

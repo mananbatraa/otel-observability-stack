@@ -67,6 +67,9 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
   value: {{ .root.Values.telemetry.traceSampleRatio | quote }}
 - name: METRIC_EXPORT_INTERVAL
   value: {{ .root.Values.telemetry.metricExportInterval | quote }}
+{{- /* Exemplars come from the collector after tail sampling. */}}
+- name: OTEL_METRICS_EXEMPLAR_FILTER
+  value: always_off
 - name: LOG_LEVEL
   value: {{ .root.Values.telemetry.logLevel | quote }}
 {{- end -}}

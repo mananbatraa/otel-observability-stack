@@ -226,3 +226,33 @@ revisited: label the Scale-out panels by `collector_instance` instead of
 scrape IP; add a Grafana panel for the `user`/`unknown` virtual nodes the
 service graph shows for root spans and unpaired client spans; exemplar
 click-through check in the smoke test.
+
+## Improvement - Dec 9, 3:20 AM (exemplars that always open a trace)
+
+Found: with tail sampling, exemplars recorded before the sampling decision
+(SDK `trace_based` filter, and the pre-sampling `spanmetrics` connector)
+mostly named traces Tempo dropped. Measured on the compose stack: 19 of 72
+exemplar trace IDs (26%) resolved in Tempo.
+
+Done:
+- `spanmetrics/exemplars` connector on the `traces/sampled` pipeline (next
+  to the Tempo exporter), namespace `traces.kept`, unit seconds, max 5
+  exemplars per data point; the only exemplar source. Exemplars off on the
+  pre-sampling `spanmetrics`; services set
+  `OTEL_METRICS_EXEMPLAR_FILTER=always_off` (compose and chart).
+  Sampler config's metrics receivers include the new connector.
+- Overview latency panel: exemplars from a hidden 4th query on
+  `traces_kept_duration_seconds_bucket` (series hidden from graph, legend,
+  tooltip; checked in a Grafana render).
+- Smoke test: exemplars from kept traces exist; every shop exemplar's trace
+  ID resolves in Tempo (35 checks). Verified it fails when one service
+  records SDK exemplars again.
+- `tools/configcheck/exemplars_test.go`: 4 tests (wiring in single and
+  merged sampler configs, SDK exemplars off in both deployments, dashboard
+  exemplar queries read kept traces and hide the series, no rule reads
+  `traces_kept_*`), each verified to fail on the old setup.
+
+Result: 44/44 exemplar trace IDs resolve (single collector), 63/63
+(scale-out). Test status: 48 Go tests, 22 configcheck, 3 logqlcheck, smoke
+35 checks on both compose topologies, scale-out check passes, lint clean,
+helm lint --strict clean, `otelcol validate` passes for both configs.

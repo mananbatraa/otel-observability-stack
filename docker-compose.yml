@@ -11,6 +11,10 @@ x-service: &service
     OTEL_EXPORTER_OTLP_INSECURE: "true"
     DEPLOYMENT_ENVIRONMENT: compose
     METRIC_EXPORT_INTERVAL: 5s
+    # Exemplars come from the collector after tail sampling (see
+    # deploy/otel-collector/config.yaml); SDK ones would mostly name
+    # traces that sampling drops.
+    OTEL_METRICS_EXEMPLAR_FILTER: always_off
   depends_on:
     otel-collector:
       condition: service_started

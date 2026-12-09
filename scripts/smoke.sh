@@ -4,7 +4,7 @@
 # Loki, and as metrics + SLO recording rules in Prometheus; Grafana must
 # have its datasources and dashboards; injected faults must move the SLI;
 # injected errors and panics must fire the Loki (LogQL) alerts and reach
-# Alertmanager.
+# Alertmanager; every exemplar must link to a trace Tempo stored.
 #
 #   docker compose up -d && ./scripts/smoke.sh
 set -euo pipefail
@@ -174,6 +174,30 @@ retry "tail sampler kept traces by the errors policy" prom_has \
   'otelcol_processor_tail_sampling_count_traces_sampled_total{policy="errors",sampled="true"} > 0' 
 retry "5xx responses reach Prometheus" prom_has 'http_server_request_duration_seconds_count{service_name="storefront",http_response_status_code="502"} > 0'
 retry "availability SLI reports errors" prom_has 'slo:sli_error:ratio_rate5m{slo="storefront-availability"} > 0'
+
+# --- exemplars only link to stored traces -----------------------------------
+# Latency panels draw exemplars as clickable trace links. They must come from
+# the collector's post-sampling spanmetrics/exemplars connector: an exemplar
+# recorded before tail sampling names a trace Tempo most likely dropped.
+# exemplar_trace_ids <series selector>: unique trace IDs over the last 15 min.
+exemplar_trace_ids() {
+  curl -fsS -G "$PROM/api/v1/query_exemplars" --data-urlencode "query=$1" \
+    --data-urlencode "start=$(($(date +%s) - 900))" --data-urlencode "end=$(date +%s)" | json '
+" ".join(sorted({e["labels"]["trace_id"] for s in d["data"] for e in s["exemplars"] if "trace_id" in e["labels"]}))'
+}
+kept_exemplars() { [[ -n "$(exemplar_trace_ids 'traces_kept_duration_seconds_bucket{service_namespace="shop"}')" ]]; }
+retry "Prometheus stores exemplars from kept traces" kept_exemplars
+# Every shop exemplar, whatever metric carries it, opens a trace in Tempo
+# (retried because a trace can take a moment to land after its exemplar).
+exemplars_resolve() {
+  local ids missing
+  ids=$(exemplar_trace_ids '{__name__=~".+_bucket",service_namespace="shop"}')
+  [[ -n "$ids" ]] || return 1
+  missing=$(tr ' ' '\n' <<<"$ids" | xargs -P 8 -I{} sh -c \
+    'curl -fsS -o /dev/null "$0/api/traces/$1" 2>/dev/null || echo "$1"' "$TEMPO" {})
+  [[ -z "$missing" ]] || { echo "exemplar trace IDs not in Tempo: $missing"; return 1; }
+}
+retry "every exemplar's trace ID resolves in Tempo" exemplars_resolve
 curl -fsS -X PUT localhost:8082/admin/faults -d '{"error_rate":0}' >/dev/null
 
 # --- log-based alerts: Loki ruler -> Alertmanager ---------------------------

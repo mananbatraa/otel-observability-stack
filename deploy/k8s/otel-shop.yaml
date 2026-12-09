@@ -55,6 +55,7 @@ data:
     #   services --OTLP--> collector --+--> spanmetrics / servicegraph (100% of spans)
     #                                   |      +--> :8889  (metrics, scraped by Prometheus)
     #                                   +--> tail_sampling --> Tempo (traces, OTLP/gRPC)
+    #                                   |                  +--> spanmetrics/exemplars (exemplars)
     #                                   +--> Loki         (logs, native OTLP/HTTP)
     #
     # The spanmetrics and servicegraph connectors turn traces into RED metrics
@@ -63,6 +64,12 @@ data:
     # metrics count every request while Tempo only stores the traces worth
     # keeping: the `traces` pipeline hands spans to the `traces/sampled`
     # pipeline through the forward connector.
+    #
+    # Exemplars (the trace IDs Grafana draws as clickable dots on latency
+    # panels) come only from spans that survived tail sampling, through
+    # `spanmetrics/exemplars`. An exemplar taken before sampling, by the SDK or
+    # by the full `spanmetrics`, points at a trace Tempo most likely dropped:
+    # with the 10% baseline only ~1 in 4 of those links opened a trace.
     extensions:
       health_check:
         endpoint: 0.0.0.0:13133
@@ -131,8 +138,24 @@ data:
             buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s]
         dimensions:
           - name: http.response.status_code
+        # Off: most of these trace IDs belong to traces tail sampling drops.
+        exemplars:
+          enabled: false
+        metrics_flush_interval: 15s
+      # Runs after tail sampling, so every exemplar it emits names a trace that
+      # was exported to Tempo. Its own namespace keeps these biased counts (kept
+      # traces are mostly errors and slow requests) out of RED and SLO queries;
+      # dashboards use it only as the exemplar source of latency panels.
+      # Seconds, so exemplar values line up with the SDK latency histograms.
+      spanmetrics/exemplars:
+        namespace: traces.kept
+        histogram:
+          unit: s
+          explicit:
+            buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s]
         exemplars:
           enabled: true
+          max_per_data_point: 5
         metrics_flush_interval: 15s
       servicegraph:
         latency_histogram_buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s]
@@ -178,9 +201,9 @@ data:
         traces/sampled:
           receivers: [forward/sampling]
           processors: [memory_limiter, tail_sampling, batch]
-          exporters: [otlp/tempo]
+          exporters: [otlp/tempo, spanmetrics/exemplars]
         metrics:
-          receivers: [otlp, spanmetrics, servicegraph]
+          receivers: [otlp, spanmetrics, spanmetrics/exemplars, servicegraph]
           processors: [memory_limiter, batch]
           exporters: [prometheus]
         logs:
@@ -1433,7 +1456,7 @@ data:
         {
           "type": "timeseries",
           "title": "Latency p50 / p95 / p99 (exemplars link to traces)",
-          "description": "Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. Dashed line: 300ms checkout SLO.",
+          "description": "Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. They come from traces the collector kept after tail sampling, so every dot opens a stored trace. Dashed line: 300ms checkout SLO.",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -1455,8 +1478,7 @@ data:
               },
               "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{service_name=\"$service\",http_route!~\"/admin/.*\"}[$__rate_interval])))",
               "refId": "B",
-              "legendFormat": "p95",
-              "exemplar": true
+              "legendFormat": "p95"
             },
             {
               "datasource": {
@@ -1466,6 +1488,16 @@ data:
               "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service_name=\"$service\",http_route!~\"/admin/.*\"}[$__rate_interval])))",
               "refId": "C",
               "legendFormat": "p99"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "expr": "histogram_quantile(0.95, sum by (le) (rate(traces_kept_duration_seconds_bucket{service_name=\"$service\",span_kind=\"SPAN_KIND_SERVER\",span_name!~\".* /admin/.*\"}[$__rate_interval])))",
+              "refId": "D",
+              "legendFormat": "stored traces",
+              "exemplar": true
             }
           ],
           "fieldConfig": {
@@ -1499,7 +1531,24 @@ data:
                 ]
               }
             },
-            "overrides": []
+            "overrides": [
+              {
+                "matcher": {
+                  "id": "byName",
+                  "options": "stored traces"
+                },
+                "properties": [
+                  {
+                    "id": "custom.hideFrom",
+                    "value": {
+                      "legend": true,
+                      "tooltip": true,
+                      "viz": true
+                    }
+                  }
+                ]
+              }
+            ]
           },
           "options": {
             "legend": {
@@ -3280,7 +3329,7 @@ spec:
         app.kubernetes.io/name: otel-collector
         app.kubernetes.io/instance: otel-shop
       annotations:
-        checksum/config: 5d273eb84cf0070f84d2f4c486a61e75b7058f368b4194d813ab27250d83c7f9
+        checksum/config: d15d0e95b561caaee5df06629fec027d2b92e96b0b4377e36d86c4507f630774
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -3396,6 +3445,8 @@ spec:
               value: "1"
             - name: METRIC_EXPORT_INTERVAL
               value: "10s"
+            - name: OTEL_METRICS_EXEMPLAR_FILTER
+              value: always_off
             - name: LOG_LEVEL
               value: "info"
             - name: TARGET_URL
@@ -3483,6 +3534,8 @@ spec:
               value: "1"
             - name: METRIC_EXPORT_INTERVAL
               value: "10s"
+            - name: OTEL_METRICS_EXEMPLAR_FILTER
+              value: always_off
             - name: LOG_LEVEL
               value: "info"
             - name: ADDR
@@ -3578,6 +3631,8 @@ spec:
               value: "1"
             - name: METRIC_EXPORT_INTERVAL
               value: "10s"
+            - name: OTEL_METRICS_EXEMPLAR_FILTER
+              value: always_off
             - name: LOG_LEVEL
               value: "info"
             - name: ADDR
@@ -3675,6 +3730,8 @@ spec:
               value: "1"
             - name: METRIC_EXPORT_INTERVAL
               value: "10s"
+            - name: OTEL_METRICS_EXEMPLAR_FILTER
+              value: always_off
             - name: LOG_LEVEL
               value: "info"
             - name: ADDR

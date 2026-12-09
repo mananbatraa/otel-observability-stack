@@ -29,7 +29,7 @@ service:
     traces:
       receivers: [otlp/loadbalanced]
     metrics:
-      receivers: [spanmetrics, servicegraph]
+      receivers: [spanmetrics, spanmetrics/exemplars, servicegraph]
       processors: [memory_limiter, resource/collector, batch]
     # Nothing sends logs to a sampler; the pipeline stays (a merge cannot
     # remove it) on the internal receiver instead of the public one.

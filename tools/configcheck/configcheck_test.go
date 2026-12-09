@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -43,6 +44,7 @@ var knownMetrics = []string{
 	"target_info",
 	"traces_service_graph_request",
 	"traces_span_metrics_",
+	"traces_kept_", // spanmetrics/exemplars: kept traces only, exemplar source
 	"otelcol_",
 	"prometheus_",
 	"up",
@@ -213,9 +215,24 @@ type panel struct {
 	Datasource *struct {
 		UID string `json:"uid"`
 	} `json:"datasource"`
-	GridPos struct{ X, Y, W, H int } `json:"gridPos"`
+	GridPos     struct{ X, Y, W, H int } `json:"gridPos"`
+	FieldConfig struct {
+		Overrides []struct {
+			Matcher struct {
+				ID      string `json:"id"`
+				Options string `json:"options"`
+			} `json:"matcher"`
+			Properties []struct {
+				ID    string          `json:"id"`
+				Value json.RawMessage `json:"value"`
+			} `json:"properties"`
+		} `json:"overrides"`
+	} `json:"fieldConfig"`
 	Targets []struct {
 		Expr       string `json:"expr"`
+		RefID      string `json:"refId"`
+		Legend     string `json:"legendFormat"`
+		Exemplar   bool   `json:"exemplar"`
 		Datasource *struct {
 			UID string `json:"uid"`
 		} `json:"datasource"`
@@ -460,7 +477,11 @@ func TestTailSamplingKeepsMetricsComplete(t *testing.T) {
 	sampledToTempo := false
 	for name, p := range cfg.Service.Pipelines {
 		sampled := has(p.Processors, "tail_sampling")
-		if sampled && (has(p.Exporters, "spanmetrics") || has(p.Exporters, "servicegraph")) {
+		// spanmetrics/exemplars (own namespace, exemplar source only) is the
+		// one connector allowed after sampling; TestExemplarsOnlyNameStoredTraces
+		// pins that its series stay out of rules.
+		red := slices.DeleteFunc(slices.Clone(p.Exporters), func(e string) bool { return e == exemplarConnector })
+		if sampled && (has(red, "spanmetrics") || has(red, "servicegraph")) {
 			t.Errorf("pipeline %s tail-samples before spanmetrics/servicegraph: RED metrics would undercount", name)
 		}
 		if has(p.Exporters, "otlp/tempo") {

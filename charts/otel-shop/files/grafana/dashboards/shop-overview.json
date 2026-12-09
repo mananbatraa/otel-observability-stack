@@ -283,7 +283,7 @@
     {
       "type": "timeseries",
       "title": "Latency p50 / p95 / p99 (exemplars link to traces)",
-      "description": "Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. Dashed line: 300ms checkout SLO.",
+      "description": "Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. They come from traces the collector kept after tail sampling, so every dot opens a stored trace. Dashed line: 300ms checkout SLO.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -305,8 +305,7 @@
           },
           "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{service_name=\"$service\",http_route!~\"/admin/.*\"}[$__rate_interval])))",
           "refId": "B",
-          "legendFormat": "p95",
-          "exemplar": true
+          "legendFormat": "p95"
         },
         {
           "datasource": {
@@ -316,6 +315,16 @@
           "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{service_name=\"$service\",http_route!~\"/admin/.*\"}[$__rate_interval])))",
           "refId": "C",
           "legendFormat": "p99"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(traces_kept_duration_seconds_bucket{service_name=\"$service\",span_kind=\"SPAN_KIND_SERVER\",span_name!~\".* /admin/.*\"}[$__rate_interval])))",
+          "refId": "D",
+          "legendFormat": "stored traces",
+          "exemplar": true
         }
       ],
       "fieldConfig": {
@@ -349,7 +358,24 @@
             ]
           }
         },
-        "overrides": []
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "stored traces"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "legend": true,
+                  "tooltip": true,
+                  "viz": true
+                }
+              }
+            ]
+          }
+        ]
       },
       "options": {
         "legend": {

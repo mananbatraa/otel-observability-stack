@@ -3,6 +3,7 @@
 #   services --OTLP--> collector --+--> spanmetrics / servicegraph (100% of spans)
 #                                   |      +--> :8889  (metrics, scraped by Prometheus)
 #                                   +--> tail_sampling --> Tempo (traces, OTLP/gRPC)
+#                                   |                  +--> spanmetrics/exemplars (exemplars)
 #                                   +--> Loki         (logs, native OTLP/HTTP)
 #
 # The spanmetrics and servicegraph connectors turn traces into RED metrics
@@ -11,6 +12,12 @@
 # metrics count every request while Tempo only stores the traces worth
 # keeping: the `traces` pipeline hands spans to the `traces/sampled`
 # pipeline through the forward connector.
+#
+# Exemplars (the trace IDs Grafana draws as clickable dots on latency
+# panels) come only from spans that survived tail sampling, through
+# `spanmetrics/exemplars`. An exemplar taken before sampling, by the SDK or
+# by the full `spanmetrics`, points at a trace Tempo most likely dropped:
+# with the 10% baseline only ~1 in 4 of those links opened a trace.
 extensions:
   health_check:
     endpoint: 0.0.0.0:13133
@@ -83,8 +90,24 @@ connectors:
         buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s]
     dimensions:
       - name: http.response.status_code
+    # Off: most of these trace IDs belong to traces tail sampling drops.
+    exemplars:
+      enabled: false
+    metrics_flush_interval: 15s
+  # Runs after tail sampling, so every exemplar it emits names a trace that
+  # was exported to Tempo. Its own namespace keeps these biased counts (kept
+  # traces are mostly errors and slow requests) out of RED and SLO queries;
+  # dashboards use it only as the exemplar source of latency panels.
+  # Seconds, so exemplar values line up with the SDK latency histograms.
+  spanmetrics/exemplars:
+    namespace: traces.kept
+    histogram:
+      unit: s
+      explicit:
+        buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s]
     exemplars:
       enabled: true
+      max_per_data_point: 5
     metrics_flush_interval: 15s
   servicegraph:
     latency_histogram_buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s]
@@ -132,9 +155,9 @@ service:
     traces/sampled:
       receivers: [forward/sampling]
       processors: [memory_limiter, tail_sampling, batch]
-      exporters: [otlp/tempo]
+      exporters: [otlp/tempo, spanmetrics/exemplars]
     metrics:
-      receivers: [otlp, spanmetrics, servicegraph]
+      receivers: [otlp, spanmetrics, spanmetrics/exemplars, servicegraph]
       processors: [memory_limiter, batch]
       exporters: [prometheus]
     logs:

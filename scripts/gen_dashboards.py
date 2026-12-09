@@ -63,6 +63,27 @@ def target(expr: str, legend: str = "", ref: str = "A", exemplar: bool = False, 
     return t
 
 
+# Exemplars: only from spans that survived tail sampling (the collector's
+# spanmetrics/exemplars connector, namespace traces.kept), so each one names
+# a trace Tempo stored. The series itself counts only kept traces, which are
+# mostly errors and slow requests, so it is hidden: only its exemplar dots
+# are drawn.
+EXEMPLAR_LEGEND = "stored traces"
+
+
+def exemplar_target(sel: str, ref: str) -> dict[str, Any]:
+    expr = (f'histogram_quantile(0.95, sum by (le) (rate(traces_kept_duration_seconds_bucket{{{sel},'
+            f'span_kind="SPAN_KIND_SERVER",span_name!~".* /admin/.*"}}[$__rate_interval])))')
+    return target(expr, EXEMPLAR_LEGEND, ref, exemplar=True)
+
+
+def hide_series(panel: Panel, legend: str) -> None:
+    panel["fieldConfig"]["overrides"].append({
+        "matcher": {"id": "byName", "options": legend},
+        "properties": [{"id": "custom.hideFrom", "value": {"legend": True, "tooltip": True, "viz": True}}],
+    })
+
+
 def timeseries(title: str, targets: list[dict[str, Any]], unit: str = "short", desc: str = "",
                stack: bool = False, thresholds: list[tuple[float, str]] | None = None,
                min_: float | None = None, max_: float | None = None) -> Panel:
@@ -158,12 +179,17 @@ def services_overview() -> dict[str, Any]:
     L.add(timeseries("Responses by status code", [target(
         f"sum by (http_response_status_code) (rate(http_server_request_duration_seconds_count{{{red}}}[$__rate_interval]))",
         "{{http_response_status_code}}")], unit="reqps", stack=True), w=8)
-    L.add(timeseries("Latency p50 / p95 / p99 (exemplars link to traces)", [
+    latency = timeseries("Latency p50 / p95 / p99 (exemplars link to traces)", [
         target(f"histogram_quantile(0.50, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))", "p50", "A"),
-        target(f"histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))", "p95", "B", exemplar=True),
+        target(f"histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))", "p95", "B"),
         target(f"histogram_quantile(0.99, sum by (le) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))", "p99", "C"),
+        exemplar_target(sel, "D"),
     ], unit="s", thresholds=[(0.3, "red")],
-        desc="Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. Dashed line: 300ms checkout SLO."), w=12)
+        desc="Server latency. Exemplar dots carry a trace_id: click one to open the trace in Tempo. "
+             "They come from traces the collector kept after tail sampling, so every dot opens a stored trace. "
+             "Dashed line: 300ms checkout SLO.")
+    hide_series(latency, EXEMPLAR_LEGEND)
+    L.add(latency, w=12)
     L.add(timeseries("p95 latency by route", [target(
         f"histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{{{red}}}[$__rate_interval])))",
         "{{http_route}}")], unit="s"), w=12)

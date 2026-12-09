@@ -303,6 +303,12 @@ sampler expires unpaired. Measured on the compose stack under load:
 | 2 gateways -> 2 samplers, `routing_key: traceID` | ~13% |
 | 2 gateways -> 2 samplers, `routing_key: service` (deliberately broken) | 91-93% |
 
+The pipeline dashboard's *Scale-out* row shows the same thing live: spans
+split evenly across the samplers, every gateway resolving both samplers,
+and the unpaired-edge ratio sitting near 13%:
+
+![Scale-out row of the Telemetry pipeline dashboard](docs/images/scale-out.png)
+
 `scripts/scale-out-check.sh` asserts that ratio stays under 50%, that every
 gateway resolved every sampler, that every sampler receives spans and
 exports span metrics, and that no gateway fails to deliver. CI runs it on
@@ -403,7 +409,7 @@ On Kubernetes the chart ships the same file as a ConfigMap labelled
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
 | Static checks | `promtool check`, `amtool check-config`, `loki -verify-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
 | Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards, then the scale-out checks against 2 gateways and 2 samplers behind a headless Service | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
-| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned and every datasource reaches its backend; faults move the SLI; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (32 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
+| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned, every datasource reaches its backend and the overview's Service variable lists the services; faults move the SLI; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (33 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
 
 ```bash
 go test -race ./...                                  # 48 tests (55 with subtests)

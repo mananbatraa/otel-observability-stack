@@ -181,9 +181,48 @@ golangci-lint 2.15 0 issues (all modules); helm lint --strict clean
 (default and scale-out); `otelcol validate` passes for all three configs.
 The kind job (scale-out on Kubernetes) can only run in CI.
 
-## Next steps
+## Run 6 - Dec 8, 10:40 PM (final polish)
 
-1. Run 6 (final): check the kind job with scale-out is green (fix from job
-   logs if not), README read-through, refresh the overview screenshot
-   (service map + logs row) and add one of the pipeline dashboard's
-   Scale-out row, check both badges.
+Done:
+- Real bug found while refreshing screenshots: the overview dashboard's
+  Service variable and the `ShopServiceTelemetryMissing` page alert both
+  selected `target_info{service_namespace="shop"}` / by `service_name`.
+  The collector's Prometheus exporter does not put resource attributes on
+  target_info (it maps service.namespace/name to `job`), so the variable
+  was empty (every RED panel showed "No data" on a fresh load) and the
+  alert could never fire. The promtool test passed only because it used
+  hand-written series. Fixed: the variable lists services from
+  `http_server_request_duration_seconds_count`, the alert uses
+  `go_memory_used_bytes` (every service, loadgen included, exports it with
+  resource labels); the promtool test now also carries a realistic
+  target_info series.
+- Guards so it stays fixed: configcheck rejects any rule or dashboard
+  selector that filters target_info on a `service_*` label (verified it
+  fails on the old files); smoke test runs the variable's selector
+  through Grafana's datasource proxy and checks every service is visible
+  to the telemetry-missing alert (33 checks).
+- README drift tests (`tools/configcheck/readme_test.go`): every alert in
+  the Prometheus and Loki rule files has a row in the README alert table,
+  every env var the Go code or collector configs read is documented. They
+  found 2 missing alerts and 12 missing variables, now documented
+  (service resource attributes, SHUTDOWN_TIMEOUT, RESTOCK_INTERVAL,
+  loadgen flags/env, collector TEMPO/LOKI endpoints, SAMPLER_HOSTNAME).
+- Screenshots: overview refreshed (service map, storefront selected), new
+  `docs/images/scale-out.png` of the pipeline dashboard's Scale-out row
+  taken on the 2+2 compose stack.
+- `scripts/build-local-images.sh` uses the numeric `USER 65532:65532` like
+  the real Dockerfile.
+
+Test status: 48 Go tests (55 with subtests) pass with `-race`; 18
+configcheck tests; 3 logqlcheck tests; 15 promtool groups (22 rules
+checked); smoke 33 checks and the scale-out check pass on the local
+scale-out compose stack; golangci-lint 0 issues (all modules); helm lint
+--strict clean (default and scale-out); `otelcol validate` passes.
+
+## Slot finished
+
+This was the last run of the Dec 7-8 slot. Ideas if the project is
+revisited: label the Scale-out panels by `collector_instance` instead of
+scrape IP; add a Grafana panel for the `user`/`unknown` virtual nodes the
+service graph shows for root spans and unpaired client spans; exemplar
+click-through check in the smoke test.

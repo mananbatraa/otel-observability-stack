@@ -125,7 +125,10 @@ retry "Grafana datasource prometheus passes its health check" ds_health promethe
 retry "Grafana datasource loki passes its health check" ds_health loki
 retry "Grafana reaches Tempo through its datasource proxy" curl -fsS "$GRAFANA/api/datasources/proxy/uid/tempo/api/echo"
 am_via_grafana() {
-  curl -fsS "$GRAFANA/api/alertmanager/alertmanager/api/v2/status" | json 'd["cluster"]["status"] == "ready" or sys.exit(1)'
+  # Cluster status is "ready" for a gossiping Alertmanager and "disabled"
+  # for the single replica prometheus-operator runs without a peer mesh.
+  curl -fsS "$GRAFANA/api/alertmanager/alertmanager/api/v2/status" |
+    json 'd["cluster"]["status"] in ("ready", "disabled") or sys.exit("cluster status: " + d["cluster"]["status"])'
 }
 retry "Grafana reaches Alertmanager through its alerting API" am_via_grafana
 

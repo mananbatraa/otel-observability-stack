@@ -63,6 +63,9 @@ services:
     volumes:
       - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
     ports: ["4317:4317", "4318:4318", "13133:13133"]
+    networks:
+      default:
+        aliases: [otel-collector-metrics]   # Prometheus DNS discovery
     depends_on: [tempo, loki]
 
   tempo:

@@ -1,0 +1,105 @@
+# Gateway tier for the scale-out collector topology.
+#
+#   services --OTLP--> gateway (N replicas, behind a plain Service)
+#                        +-- traces --> loadbalancing exporter, keyed on trace ID
+#                        |                 --> sampler pods (config.yaml + sampler.yaml)
+#                        +-- metrics -> :8889 (scraped by Prometheus)
+#                        +-- logs ----> Loki (native OTLP/HTTP)
+#
+# Tail sampling, spanmetrics and servicegraph all need every span of a
+# trace in one process: the loadbalancing exporter hashes the trace ID onto
+# a consistent-hash ring of sampler endpoints (re-resolved from DNS, so a
+# headless Service or a compose service with replicas), so the gateways can
+# scale freely and each sampler sees whole traces. Metrics and logs need no
+# affinity and are exported straight from here.
+#
+# The single-collector topology (deploy/otel-collector/config.yaml alone) is
+# what docker compose runs by default; see docker-compose.scale-out.yml and
+# the chart's collector.scaleOut values.
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 25
+  batch:
+    send_batch_size: 8192
+    timeout: 2s
+  filter/probes:
+    error_mode: ignore
+    traces:
+      span:
+        - 'attributes["url.path"] == "/healthz" or attributes["url.path"] == "/readyz"'
+  # Several collectors expose the same series (a service's connection can
+  # move between gateways): tag them with the collector's host name so
+  # Prometheus, which honours the exported job/instance labels, never sees
+  # two targets writing one series.
+  resource/collector:
+    attributes:
+      - key: collector.instance
+        value: ${env:HOSTNAME}
+        action: upsert
+
+exporters:
+  loadbalancing:
+    routing_key: traceID
+    protocol:
+      otlp:
+        timeout: 5s
+        tls:
+          insecure: true
+        sending_queue:
+          enabled: true
+          queue_size: 5000
+        retry_on_failure:
+          enabled: true
+          max_elapsed_time: 30s
+    resolver:
+      dns:
+        hostname: ${env:SAMPLER_HOSTNAME}
+        port: "4317"
+        interval: 5s
+        timeout: 1s
+  otlphttp/loki:
+    endpoint: ${env:LOKI_OTLP_ENDPOINT}
+  prometheus:
+    endpoint: 0.0.0.0:8889
+    resource_to_telemetry_conversion:
+      enabled: true
+    enable_open_metrics: true
+    metric_expiration: 2m
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/probes, batch]
+      exporters: [loadbalancing]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, resource/collector, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/loki]

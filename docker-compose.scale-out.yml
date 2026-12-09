@@ -1,0 +1,38 @@
+# Scale-out collector topology: two gateways load-balance traces by trace
+# ID onto two tail samplers (see deploy/otel-collector/gateway.yaml).
+#
+#   docker compose -f docker-compose.yml -f docker-compose.scale-out.yml up -d --build
+#
+# The services keep sending to otel-collector, which becomes the gateway
+# tier; Prometheus finds every collector through the otel-collector-metrics
+# alias.
+services:
+  otel-collector:
+    command: ["--config=/etc/otelcol/gateway.yaml"]
+    environment:
+      SAMPLER_HOSTNAME: otel-collector-sampler
+    volumes:
+      - ./deploy/otel-collector/gateway.yaml:/etc/otelcol/gateway.yaml:ro
+    # Fixed host ports cannot be shared by replicas; the services reach the
+    # gateways on the compose network.
+    ports: !reset []
+    deploy:
+      replicas: 2
+    depends_on: [otel-collector-sampler, loki]
+
+  otel-collector-sampler:
+    image: otel/opentelemetry-collector-contrib:0.141.0
+    command: ["--config=/etc/otelcol/config.yaml", "--config=/etc/otelcol/sampler.yaml"]
+    environment:
+      TEMPO_OTLP_ENDPOINT: tempo:4317
+      LOKI_OTLP_ENDPOINT: http://loki:3100/otlp
+      TAIL_SAMPLING_PERCENT: ${TAIL_SAMPLING_PERCENT:-10}
+    volumes:
+      - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+      - ./deploy/otel-collector/sampler.yaml:/etc/otelcol/sampler.yaml:ro
+    networks:
+      default:
+        aliases: [otel-collector-metrics]
+    deploy:
+      replicas: 2
+    depends_on: [tempo, loki]

@@ -161,7 +161,10 @@ Done:
   promtool tests and runbooks; pipeline dashboard *Scale-out* row;
   "accepted" panels count `receiver="otlp"` only.
 - Smoke test: Grafana datasource health (Prometheus/Loki health API,
-  Tempo and Alertmanager through the datasource proxy). 32 checks.
+  Tempo through the datasource proxy, Alertmanager through Grafana's
+  alerting API `/api/alertmanager/<uid>/api/v2/status`; the datasource
+  proxy for Alertmanager timed out on kps' Grafana in the kind job). 32 checks.
+  `retry` now prints the last answer on timeout.
 - CI: compose smoke is a matrix (single, scale-out + scale-out checks);
   `otelcol validate` for gateway and merged sampler configs; kubeconform
   on the scale-out render.

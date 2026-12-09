@@ -25,7 +25,10 @@ retry() {
   local what=$1; shift
   local deadline=$((SECONDS + TIMEOUT))
   until "$@" >/dev/null 2>&1; do
-    ((SECONDS < deadline)) || fail "$what (timed out after ${TIMEOUT}s)"
+    if ((SECONDS >= deadline)); then
+      "$@" >&2 || true   # show the last answer, for the CI log
+      fail "$what (timed out after ${TIMEOUT}s)"
+    fi
     sleep 3
   done
   pass "$what"
@@ -113,7 +116,8 @@ retry "Grafana has datasources and dashboards" grafana_ready
 
 # Grafana can reach every backend through its datasources (not just that
 # they are provisioned): the built-in health check where the plugin has
-# one, the datasource proxy for Tempo and Alertmanager.
+# one, the datasource proxy for Tempo, and Grafana's alerting API (the
+# route its Alerting UI uses) for the external Alertmanager.
 ds_health() {
   curl -fsS "$GRAFANA/api/datasources/uid/$1/health" | json 'd["status"] == "OK" or sys.exit(1)'
 }
@@ -121,9 +125,9 @@ retry "Grafana datasource prometheus passes its health check" ds_health promethe
 retry "Grafana datasource loki passes its health check" ds_health loki
 retry "Grafana reaches Tempo through its datasource proxy" curl -fsS "$GRAFANA/api/datasources/proxy/uid/tempo/api/echo"
 am_via_grafana() {
-  curl -fsS "$GRAFANA/api/datasources/proxy/uid/alertmanager/api/v2/status" | json 'd["cluster"]["status"] == "ready" or sys.exit(1)'
+  curl -fsS "$GRAFANA/api/alertmanager/alertmanager/api/v2/status" | json 'd["cluster"]["status"] == "ready" or sys.exit(1)'
 }
-retry "Grafana reaches Alertmanager through its datasource proxy" am_via_grafana
+retry "Grafana reaches Alertmanager through its alerting API" am_via_grafana
 
 # --- injected faults show up in the SLI ------------------------------------
 curl -fsS -X PUT localhost:8082/admin/faults -d '{"error_rate":1}' >/dev/null

@@ -277,7 +277,7 @@ data:
                 "type": "prometheus",
                 "uid": "prometheus"
               },
-              "expr": "sum(rate(otelcol_receiver_accepted_spans_total[$__rate_interval]))",
+              "expr": "sum(rate(otelcol_receiver_accepted_spans_total{receiver=\"otlp\"}[$__rate_interval]))",
               "refId": "A",
               "legendFormat": "accepted"
             },
@@ -349,7 +349,7 @@ data:
                 "type": "prometheus",
                 "uid": "prometheus"
               },
-              "expr": "sum(rate(otelcol_receiver_accepted_metric_points_total[$__rate_interval]))",
+              "expr": "sum(rate(otelcol_receiver_accepted_metric_points_total{receiver=\"otlp\"}[$__rate_interval]))",
               "refId": "A",
               "legendFormat": "accepted"
             },
@@ -421,7 +421,7 @@ data:
                 "type": "prometheus",
                 "uid": "prometheus"
               },
-              "expr": "sum(rate(otelcol_receiver_accepted_log_records_total[$__rate_interval]))",
+              "expr": "sum(rate(otelcol_receiver_accepted_log_records_total{receiver=\"otlp\"}[$__rate_interval]))",
               "refId": "A",
               "legendFormat": "accepted"
             },
@@ -831,11 +831,189 @@ data:
         {
           "id": 12,
           "type": "row",
-          "title": "Backends",
+          "title": "Scale-out (gateways -> samplers, routed by trace ID)",
           "collapsed": false,
           "gridPos": {
             "x": 0,
             "y": 34,
+            "w": 24,
+            "h": 1
+          },
+          "panels": []
+        },
+        {
+          "type": "timeseries",
+          "title": "Spans per sampler",
+          "description": "Scale-out topology only (empty with a single collector). Trace IDs hash evenly, so the samplers should take similar shares.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "expr": "sum by (instance) (rate(otelcol_receiver_accepted_spans_total{receiver=\"otlp/loadbalanced\"}[$__rate_interval]))",
+              "refId": "A",
+              "legendFormat": "{{instance}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "cps",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              }
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 13,
+          "gridPos": {
+            "x": 0,
+            "y": 35,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "Sampler backends per gateway",
+          "description": "Sampler endpoints each gateway's DNS resolver found; every gateway must see the same set.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "expr": "min by (instance) (otelcol_loadbalancer_num_backends)",
+              "refId": "A",
+              "legendFormat": "{{instance}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "short",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              "min": 0
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 14,
+          "gridPos": {
+            "x": 8,
+            "y": 35,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "Service-graph edges expiring unpaired",
+          "description": "~10-15% is normal (root spans). Most edges unpaired means one trace's spans reach different collectors: OTelCollectorTraceAffinityBroken.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "expr": "sum(rate(otelcol_connector_servicegraph_expired_edges_total[5m])) / clamp_min(sum(rate(otelcol_connector_servicegraph_total_edges_total[5m])), 1e-9)",
+              "refId": "A",
+              "legendFormat": "unpaired"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "percentunit",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                }
+              },
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 15,
+          "gridPos": {
+            "x": 16,
+            "y": 35,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "id": 16,
+          "type": "row",
+          "title": "Backends",
+          "collapsed": false,
+          "gridPos": {
+            "x": 0,
+            "y": 43,
             "w": 24,
             "h": 1
           },
@@ -889,10 +1067,10 @@ data:
               "sort": "desc"
             }
           },
-          "id": 13,
+          "id": 17,
           "gridPos": {
             "x": 0,
-            "y": 35,
+            "y": 44,
             "w": 12,
             "h": 8
           }
@@ -943,10 +1121,10 @@ data:
               "sort": "desc"
             }
           },
-          "id": 14,
+          "id": 18,
           "gridPos": {
             "x": 12,
-            "y": 35,
+            "y": 44,
             "w": 12,
             "h": 8
           }
@@ -3102,7 +3280,7 @@ spec:
         app.kubernetes.io/name: otel-collector
         app.kubernetes.io/instance: otel-shop
       annotations:
-        checksum/config: 2f180ccb14bd68dc2e99facde8e2b801f67569e179144b7eebfaba6c57ccca2e
+        checksum/config: 5d273eb84cf0070f84d2f4c486a61e75b7058f368b4194d813ab27250d83c7f9
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -3114,14 +3292,15 @@ spec:
       containers:
         - name: otel-collector
           image: "otel/opentelemetry-collector-contrib:0.141.0"
-          args: ["--config=/etc/otelcol/config.yaml"]
+          args:
+            - --config=/etc/otelcol/config.yaml
           env:
-            - name: TEMPO_OTLP_ENDPOINT
-              value: "tempo.observability.svc.cluster.local:4317"
             - name: LOKI_OTLP_ENDPOINT
               value: "http://loki.observability.svc.cluster.local:3100/otlp"
             - name: TAIL_SAMPLING_PERCENT
               value: "10"
+            - name: TEMPO_OTLP_ENDPOINT
+              value: "tempo.observability.svc.cluster.local:4317"
             - name: GOMEMLIMIT
               value: "400MiB"
           ports:
@@ -3620,6 +3799,28 @@ spec:
         for: 10m
         labels:
           severity: ticket
+      - alert: OTelCollectorTraceAffinityBroken
+        annotations:
+          description: 'Spans of one trace are reaching different collectors: tail-sampling
+            decisions and the service graph are made on partial traces.'
+          runbook_url: docs/runbooks.md#otel-collector-trace-affinity-broken
+          summary: '{{ $value | humanizePercentage }} of service-graph edges expire unpaired'
+        expr: |
+          sum(rate(otelcol_connector_servicegraph_expired_edges_total[10m]))
+            / sum(rate(otelcol_connector_servicegraph_total_edges_total[10m])) > 0.5
+        for: 15m
+        labels:
+          severity: ticket
+      - alert: OTelCollectorLoadBalancerNoBackends
+        annotations:
+          description: The loadbalancing exporter resolved no sampler endpoints; every
+            trace this gateway receives is being dropped.
+          runbook_url: docs/runbooks.md#otel-collector-load-balancer-no-backends
+          summary: Collector gateway {{ $labels.instance }} has no sampler backends
+        expr: min by (instance) (otelcol_loadbalancer_num_backends) == 0
+        for: 2m
+        labels:
+          severity: page
 ---
 # Source: otel-shop/templates/prometheusrule.yaml
 apiVersion: monitoring.coreos.com/v1
@@ -3842,8 +4043,11 @@ metadata:
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: otel-collector
       app.kubernetes.io/instance: otel-shop
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [otel-collector, otel-collector-sampler]
   endpoints:
     # Application metrics: keep the job/instance labels the exporter sets.
     - port: app-metrics

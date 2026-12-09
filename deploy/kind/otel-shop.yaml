@@ -7,3 +7,10 @@ environment: kind
 collector:
   tempoEndpoint: tempo.observability:4317
   lokiEndpoint: http://loki.observability:3100/otlp
+  # Run the scale-out topology here, so CI proves trace-ID routing works on
+  # Kubernetes (headless Service DNS): scripts/kind-smoke.sh checks every
+  # sampler gets spans and service-graph edges still pair up.
+  scaleOut:
+    enabled: true
+    gateways: 2
+    samplers: 2

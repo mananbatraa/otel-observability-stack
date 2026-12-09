@@ -1,98 +1,67 @@
 {{- if .Values.collector.enabled }}
-{{- if gt (int .Values.collector.replicas) 1 }}
-{{- fail "collector.replicas > 1 splits traces across tail samplers; add a loadbalancing exporter tier first" }}
+{{- $scaleOut := .Values.collector.scaleOut.enabled }}
+{{- if and (not $scaleOut) (gt (int .Values.collector.replicas) 1) }}
+{{- fail "collector.replicas > 1 splits traces across tail samplers; set collector.scaleOut.enabled=true to put trace-ID-routed gateways in front of N samplers" }}
 {{- end }}
-{{- $ctx := dict "root" . "component" "otel-collector" }}
+{{- if and $scaleOut (lt (int .Values.collector.scaleOut.samplers) 1) }}
+{{- fail "collector.scaleOut.samplers must be at least 1" }}
+{{- end }}
+{{- $fullname := include "otel-shop.fullname" . }}
+{{- $files := "" }}
+{{- range $f := list "config.yaml" "gateway.yaml" "sampler.yaml" }}
+{{- $files = print $files ($.Files.Get (printf "files/otel-collector/%s" $f)) }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "otel-shop.fullname" . }}-collector
+  name: {{ $fullname }}-collector
   labels:
     {{- include "otel-shop.allLabels" . | nindent 4 }}
 data:
   config.yaml: |
     {{- .Files.Get "files/otel-collector/config.yaml" | nindent 4 }}
----
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: {{ include "otel-shop.fullname" . }}-collector
-  labels:
-    {{- include "otel-shop.labels" . | nindent 4 }}
-    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
-spec:
-  replicas: {{ .Values.collector.replicas }}
-  selector:
-    matchLabels:
-      {{- include "otel-shop.selectorLabels" $ctx | nindent 6 }}
-  template:
-    metadata:
-      labels:
-        {{- include "otel-shop.labels" . | nindent 8 }}
-        {{- include "otel-shop.selectorLabels" $ctx | nindent 8 }}
-      annotations:
-        checksum/config: {{ .Files.Get "files/otel-collector/config.yaml" | sha256sum }}
-    spec:
-      automountServiceAccountToken: false
-      securityContext:
-        {{- toYaml .Values.podSecurityContext | nindent 8 }}
-      containers:
-        - name: otel-collector
-          image: "{{ .Values.collector.image.repository }}:{{ .Values.collector.image.tag }}"
-          args: ["--config=/etc/otelcol/config.yaml"]
-          env:
-            - name: TEMPO_OTLP_ENDPOINT
-              value: {{ .Values.collector.tempoEndpoint | quote }}
-            - name: LOKI_OTLP_ENDPOINT
-              value: {{ .Values.collector.lokiEndpoint | quote }}
-            - name: TAIL_SAMPLING_PERCENT
-              value: {{ .Values.collector.tailSamplingPercent | quote }}
-            - name: GOMEMLIMIT
-              value: "400MiB"
-          ports:
-            - { name: otlp-grpc, containerPort: 4317 }
-            - { name: otlp-http, containerPort: 4318 }
-            - { name: app-metrics, containerPort: 8889 }
-            - { name: self-metrics, containerPort: 8888 }
-            - { name: health, containerPort: 13133 }
-          readinessProbe:
-            httpGet: { path: /, port: health }
-          livenessProbe:
-            httpGet: { path: /, port: health }
-          resources:
-            {{- toYaml .Values.collector.resources | nindent 12 }}
-          securityContext:
-            {{- toYaml .Values.securityContext | nindent 12 }}
-          volumeMounts:
-            - name: config
-              mountPath: /etc/otelcol
-              readOnly: true
-      volumes:
-        - name: config
-          configMap:
-            name: {{ include "otel-shop.fullname" . }}-collector
----
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ include "otel-shop.fullname" . }}-collector
-  labels:
-    {{- include "otel-shop.labels" . | nindent 4 }}
-    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
-spec:
-  selector:
-    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
-  ports:
-    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc, appProtocol: grpc }
-    - { name: otlp-http, port: 4318, targetPort: otlp-http }
-    - { name: app-metrics, port: 8889, targetPort: app-metrics }
-    - { name: self-metrics, port: 8888, targetPort: self-metrics }
+  {{- if $scaleOut }}
+  gateway.yaml: |
+    {{- .Files.Get "files/otel-collector/gateway.yaml" | nindent 4 }}
+  sampler.yaml: |
+    {{- .Files.Get "files/otel-collector/sampler.yaml" | nindent 4 }}
+  {{- end }}
+{{- /*
+  Single topology: one collector (Deployment + Service "<release>-collector")
+  does everything. Scale-out: "<release>-collector" becomes the gateway tier
+  the services already point at, and "<release>-collector-sampler" (behind a
+  headless Service, so DNS returns every pod) runs tail sampling,
+  spanmetrics and servicegraph on whole traces.
+*/}}
+{{- $gateway := dict
+      "root" . "name" (printf "%s-collector" $fullname) "component" "otel-collector"
+      "replicas" (ternary .Values.collector.scaleOut.gateways .Values.collector.replicas $scaleOut)
+      "args" (ternary (list "--config=/etc/otelcol/gateway.yaml") (list "--config=/etc/otelcol/config.yaml") $scaleOut)
+      "headless" false "checksum" (sha256sum $files) }}
+{{- $_ := set $gateway "env" (ternary
+      (dict "LOKI_OTLP_ENDPOINT" .Values.collector.lokiEndpoint
+            "SAMPLER_HOSTNAME" (printf "%s-collector-sampler.%s.svc.cluster.local" $fullname .Release.Namespace))
+      (dict "TEMPO_OTLP_ENDPOINT" .Values.collector.tempoEndpoint
+            "LOKI_OTLP_ENDPOINT" .Values.collector.lokiEndpoint
+            "TAIL_SAMPLING_PERCENT" (toString .Values.collector.tailSamplingPercent))
+      $scaleOut) }}
+{{- include "otel-shop.collector" $gateway }}
+{{- if $scaleOut }}
+{{- include "otel-shop.collector" (dict
+      "root" . "name" (printf "%s-collector-sampler" $fullname) "component" "otel-collector-sampler"
+      "replicas" .Values.collector.scaleOut.samplers
+      "args" (list "--config=/etc/otelcol/config.yaml" "--config=/etc/otelcol/sampler.yaml")
+      "headless" true "checksum" (sha256sum $files)
+      "env" (dict "TEMPO_OTLP_ENDPOINT" .Values.collector.tempoEndpoint
+                  "LOKI_OTLP_ENDPOINT" .Values.collector.lokiEndpoint
+                  "TAIL_SAMPLING_PERCENT" (toString .Values.collector.tailSamplingPercent))) }}
+{{- end }}
 {{- if .Values.collector.serviceMonitor.enabled }}
 ---
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: {{ include "otel-shop.fullname" . }}-collector
+  name: {{ $fullname }}-collector
   labels:
     {{- include "otel-shop.allLabels" . | nindent 4 }}
     {{- with .Values.collector.serviceMonitor.labels }}
@@ -101,7 +70,11 @@ metadata:
 spec:
   selector:
     matchLabels:
-      {{- include "otel-shop.selectorLabels" $ctx | nindent 6 }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [otel-collector, otel-collector-sampler]
   endpoints:
     # Application metrics: keep the job/instance labels the exporter sets.
     - port: app-metrics

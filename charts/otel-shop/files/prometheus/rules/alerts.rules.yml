@@ -85,3 +85,33 @@ groups:
           summary: "Tail sampler is dropping traces before deciding"
           description: "{{ $value | humanize }} traces/s are evicted before a sampling decision; raise num_traces or lower decision_wait."
           runbook_url: docs/runbooks.md#otel-collector-tail-sampling-dropped-early
+
+      - alert: OTelCollectorTraceAffinityBroken
+        # servicegraph pairs a client span with its server span; an edge
+        # that expires unpaired means the two halves of a call reached
+        # different collectors. With trace-ID routing (or one collector)
+        # ~10-15% expire (root spans, late batches); with broken routing
+        # (round-robin, routing by service) most do, and the tail sampler
+        # is deciding on partial traces too.
+        expr: |
+          sum(rate(otelcol_connector_servicegraph_expired_edges_total[10m]))
+            / sum(rate(otelcol_connector_servicegraph_total_edges_total[10m])) > 0.5
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of service-graph edges expire unpaired"
+          description: "Spans of one trace are reaching different collectors: tail-sampling decisions and the service graph are made on partial traces."
+          runbook_url: docs/runbooks.md#otel-collector-trace-affinity-broken
+
+      - alert: OTelCollectorLoadBalancerNoBackends
+        # Scale-out topology only: a gateway whose DNS resolver finds no
+        # sampler cannot export traces at all.
+        expr: min by (instance) (otelcol_loadbalancer_num_backends) == 0
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Collector gateway {{ $labels.instance }} has no sampler backends"
+          description: "The loadbalancing exporter resolved no sampler endpoints; every trace this gateway receives is being dropped."
+          runbook_url: docs/runbooks.md#otel-collector-load-balancer-no-backends

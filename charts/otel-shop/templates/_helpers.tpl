@@ -70,3 +70,91 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 - name: LOG_LEVEL
   value: {{ .root.Values.telemetry.logLevel | quote }}
 {{- end -}}
+
+{{/*
+One collector tier: Deployment + Service. Takes a dict with root, name,
+component, replicas, args, env (map), headless (bool) and checksum.
+*/}}
+{{- define "otel-shop.collector" -}}
+{{- $root := .root }}
+{{- $ctx := dict "root" $root "component" .component }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "otel-shop.labels" $root | nindent 4 }}
+    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
+spec:
+  replicas: {{ .replicas }}
+  selector:
+    matchLabels:
+      {{- include "otel-shop.selectorLabels" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "otel-shop.labels" $root | nindent 8 }}
+        {{- include "otel-shop.selectorLabels" $ctx | nindent 8 }}
+      annotations:
+        checksum/config: {{ .checksum }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: otel-collector
+          image: "{{ $root.Values.collector.image.repository }}:{{ $root.Values.collector.image.tag }}"
+          args:
+            {{- toYaml .args | nindent 12 }}
+          env:
+            {{- range $k, $v := .env }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+            - name: GOMEMLIMIT
+              value: "400MiB"
+          ports:
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: otlp-http, containerPort: 4318 }
+            - { name: app-metrics, containerPort: 8889 }
+            - { name: self-metrics, containerPort: 8888 }
+            - { name: health, containerPort: 13133 }
+          readinessProbe:
+            httpGet: { path: /, port: health }
+          livenessProbe:
+            httpGet: { path: /, port: health }
+          resources:
+            {{- toYaml $root.Values.collector.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $root.Values.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/otelcol
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "otel-shop.fullname" $root }}-collector
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "otel-shop.labels" $root | nindent 4 }}
+    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
+spec:
+  {{- if .headless }}
+  # Headless: DNS returns every ready pod, which is what the gateways'
+  # loadbalancing exporter hashes trace IDs onto.
+  clusterIP: None
+  {{- end }}
+  selector:
+    {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
+  ports:
+    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc, appProtocol: grpc }
+    - { name: otlp-http, port: 4318, targetPort: otlp-http }
+    - { name: app-metrics, port: 8889, targetPort: app-metrics }
+    - { name: self-metrics, port: 8888, targetPort: self-metrics }
+{{- end -}}

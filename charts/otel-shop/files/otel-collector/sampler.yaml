@@ -1,0 +1,37 @@
+# Sampler tier for the scale-out topology: merged over config.yaml
+# (`--config=config.yaml --config=sampler.yaml`; maps merge, lists in this
+# file replace the base lists), so the tail-sampling policies, spanmetrics
+# and servicegraph are defined once for both topologies.
+#
+# Gateways (gateway.yaml) route each trace here by trace ID, so this
+# collector sees every span of the traces it owns: tail-sampling decisions
+# are made on whole traces and servicegraph pairs client and server spans.
+# Spans arrive on a receiver with its own name, so the pipeline dashboard
+# can count what the system took in at the edge (receiver="otlp") without
+# counting traces twice.
+receivers:
+  otlp/loadbalanced:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  # Every sampler exports spanmetrics for every service: tag the series
+  # with the sampler's host name (see gateway.yaml).
+  resource/collector:
+    attributes:
+      - key: collector.instance
+        value: ${env:HOSTNAME}
+        action: upsert
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp/loadbalanced]
+    metrics:
+      receivers: [spanmetrics, servicegraph]
+      processors: [memory_limiter, resource/collector, batch]
+    # Nothing sends logs to a sampler; the pipeline stays (a merge cannot
+    # remove it) on the internal receiver instead of the public one.
+    logs:
+      receivers: [otlp/loadbalanced]

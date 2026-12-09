@@ -63,8 +63,17 @@ collector:
     repository: otel/opentelemetry-collector-contrib
     tag: "0.141.0"
   # Tail sampling needs every span of a trace on one collector, so the
-  # chart refuses replicas > 1 (scale out behind a loadbalancing exporter).
+  # single topology refuses replicas > 1: use scaleOut instead.
   replicas: 1
+  # Two-tier topology: `gateways` collectors (the Service the apps send to)
+  # route each trace by trace ID (loadbalancing exporter, DNS resolver on a
+  # headless Service) to one of `samplers` collectors, which run tail
+  # sampling, spanmetrics and servicegraph on whole traces. Metrics and logs
+  # are exported straight from the gateways.
+  scaleOut:
+    enabled: false
+    gateways: 2
+    samplers: 2
   # Share of ordinary traces Tempo keeps; errors, traces slower than the
   # latency SLO and force-sampled requests are always kept.
   tailSamplingPercent: 10

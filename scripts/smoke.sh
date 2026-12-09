@@ -111,6 +111,20 @@ grafana_ready() {
 }
 retry "Grafana has datasources and dashboards" grafana_ready
 
+# Grafana can reach every backend through its datasources (not just that
+# they are provisioned): the built-in health check where the plugin has
+# one, the datasource proxy for Tempo and Alertmanager.
+ds_health() {
+  curl -fsS "$GRAFANA/api/datasources/uid/$1/health" | json 'd["status"] == "OK" or sys.exit(1)'
+}
+retry "Grafana datasource prometheus passes its health check" ds_health prometheus
+retry "Grafana datasource loki passes its health check" ds_health loki
+retry "Grafana reaches Tempo through its datasource proxy" curl -fsS "$GRAFANA/api/datasources/proxy/uid/tempo/api/echo"
+am_via_grafana() {
+  curl -fsS "$GRAFANA/api/datasources/proxy/uid/alertmanager/api/v2/status" | json 'd["cluster"]["status"] == "ready" or sys.exit(1)'
+}
+retry "Grafana reaches Alertmanager through its datasource proxy" am_via_grafana
+
 # --- injected faults show up in the SLI ------------------------------------
 curl -fsS -X PUT localhost:8082/admin/faults -d '{"error_rate":1}' >/dev/null
 for _ in $(seq 1 20); do

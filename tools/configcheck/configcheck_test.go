@@ -324,6 +324,14 @@ func TestCollectorConfigWiring(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkCollectorWiring(t, b)
+}
+
+// checkCollectorWiring checks one collector config (a file, or the merge of
+// several): signal pipelines exist, processor order, every component a
+// pipeline names is defined, and connectors are wired both ways.
+func checkCollectorWiring(t *testing.T, b []byte) {
+	t.Helper()
 	var cfg struct {
 		Receivers  map[string]any `yaml:"receivers"`
 		Processors map[string]any `yaml:"processors"`

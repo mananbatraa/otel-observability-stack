@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 
 chart=charts/otel-shop
 mkdir -p "$chart/files/otel-collector" "$chart/files/prometheus/rules" "$chart/files/loki/rules" "$chart/files/grafana/dashboards"
-cp deploy/otel-collector/config.yaml "$chart/files/otel-collector/config.yaml"
+cp deploy/otel-collector/{config,gateway,sampler}.yaml "$chart/files/otel-collector/"
 cp deploy/prometheus/rules/*.yml "$chart/files/prometheus/rules/"
 cp deploy/loki/rules/*.yml "$chart/files/loki/rules/"
 cp deploy/grafana/dashboards/*.json "$chart/files/grafana/dashboards/"

@@ -39,9 +39,13 @@ missing = want - have
 print("missing:", sorted(missing)) if missing else None
 sys.exit(1 if missing else 0)'
 }
+# Two endpoints (app + self metrics) per collector pod, gateways and
+# samplers alike.
 collector_scraped() {
+  local want
+  want=$(kubectl -n shop get pods -l 'app.kubernetes.io/name in (otel-collector,otel-collector-sampler)' --no-headers | wc -l)
   curl -fsS -G localhost:9090/api/v1/query --data-urlencode 'query=up{namespace="shop"} == 1' |
-    python3 -c 'import json,sys; sys.exit(0 if len(json.load(sys.stdin)["data"]["result"]) >= 2 else 1)'
+    python3 -c "import json,sys; sys.exit(0 if len(json.load(sys.stdin)['data']['result']) >= 2 * $want else 1)"
 }
 dashboards_in_folder() {
   curl -fsS 'http://admin:admin@localhost:3000/api/search?type=dash-db' | python3 -c '
@@ -61,7 +65,15 @@ wait_for() {
   echo "ok   $what"
 }
 wait_for "operator Prometheus loaded every PrometheusRule group from the chart" prom_groups
-wait_for "ServiceMonitor targets (collector app + self metrics) are up" collector_scraped
+wait_for "ServiceMonitor targets (app + self metrics of every collector pod) are up" collector_scraped
 wait_for "Grafana sidecar imported the dashboards into the 'OTel Stack' folder" dashboards_in_folder
 
 GRAFANA=http://admin:admin@localhost:3000 TIMEOUT=${TIMEOUT:-300} ./scripts/smoke.sh
+
+# deploy/kind/otel-shop.yaml runs the scale-out collector topology: prove
+# the gateways route whole traces to each sampler over the headless Service.
+if [[ "$(helm get values otel-shop -n shop -a -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["collector"]["scaleOut"]["enabled"])')" == True ]]; then
+  read -r gateways samplers < <(helm get values otel-shop -n shop -a -o json |
+    python3 -c 'import json,sys; s=json.load(sys.stdin)["collector"]["scaleOut"]; print(s["gateways"], s["samplers"])')
+  GATEWAYS=$gateways SAMPLERS=$samplers TIMEOUT=${TIMEOUT:-300} ./scripts/scale-out-check.sh
+fi

@@ -256,3 +256,47 @@ Result: 44/44 exemplar trace IDs resolve (single collector), 63/63
 (scale-out). Test status: 48 Go tests, 22 configcheck, 3 logqlcheck, smoke
 35 checks on both compose topologies, scale-out check passes, lint clean,
 helm lint --strict clean, `otelcol validate` passes for both configs.
+
+## Improvement - Dec 14, 1:20 PM (durable delivery through backend outages)
+
+Found: the Tempo and Loki exporters used the collector defaults, an
+in-memory queue and a 5-minute retry budget. A backend outage longer than
+5 minutes dropped data, and a collector restart during any outage dropped
+the whole backlog. Verified: with the old config, checkouts placed while
+Tempo and Loki were down never reached Tempo after a collector restart.
+
+Done:
+- `file_storage/queue` extension (`/var/lib/otelcol/queue`) and on-disk
+  `sending_queue` (5000 batches) on `otlp/tempo` and `otlphttp/loki` in
+  config.yaml (single collector and samplers) and on the gateways'
+  `otlphttp/loki`; `retry_on_failure.max_elapsed_time: 0s`, so the queue
+  size, not a timer, bounds the backlog.
+- Compose: named volume for the single collector, an anonymous volume per
+  replica in the scale-out file (replicas must not share a directory);
+  collectors run as root in compose only, like tempo/loki, to write the
+  root-owned volume. Chart: size-capped emptyDir
+  (`collector.queueStorage.sizeLimit`, 1Gi).
+- Alerts `OTelCollectorExportStalled` (ticket: backlog and nothing sent for
+  5m) and `OTelCollectorExportQueueNearlyFull` (page: > 80% for 2m) with
+  promtool tests and runbooks; `OTelCollectorExportFailures` now means a
+  permanent error. Pipeline dashboard: *Export queue fill* (% of capacity)
+  and *sent / dropped by a full queue* replace the raw queue-size panel.
+- `scripts/outage-check.sh`: stops Tempo and Loki, places 8 force-sampled
+  checkouts, waits for both backlogs, restarts every collector, starts the
+  backends, requires all 8 traces (3 services) in Tempo and their logs in
+  Loki, and the backlog to drain. CI runs it after the smoke test for both
+  topologies.
+- `tools/configcheck/durability_test.go`: 4 tests (every backend exporter
+  in config, gateway and merged sampler queues on an enabled file_storage
+  extension at the mounted path with unlimited retries; the check rejects
+  the old config; compose mounts a volume, one per replica; the rendered
+  chart mounts a size-capped emptyDir). Verified they fail on the old files.
+
+Test status: 48 Go tests pass with `-race`; 26 configcheck; 3 logqlcheck;
+17 promtool groups; smoke 35 checks, outage check and scale-out check pass
+locally (outage check on both topologies); golangci-lint 0 issues; helm
+lint --strict clean (default and scale-out); `otelcol validate` passes for
+all three configs.
+
+Next ideas: StatefulSet + PVC for the samplers so the queue survives pod
+deletion; label the Scale-out panels by `collector_instance`.

@@ -152,6 +152,8 @@ jobs:
       - name: Scale-out checks (trace-ID routing)
         if: matrix.topology == 'scale-out'
         run: ./scripts/scale-out-check.sh
+      - name: Outage test (backends down, collectors restarted, nothing lost)
+        run: ./scripts/outage-check.sh
       - name: Logs on failure
         if: failure()
         run: docker compose ps && docker compose logs --tail=200

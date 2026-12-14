@@ -64,8 +64,13 @@ services:
       TEMPO_OTLP_ENDPOINT: tempo:4317
       LOKI_OTLP_ENDPOINT: http://loki:3100/otlp
       TAIL_SAMPLING_PERCENT: ${TAIL_SAMPLING_PERCENT:-10}
+    # Root only so it can write the volume Docker creates root-owned (like
+    # tempo and loki below); the chart runs it as a numeric non-root user.
+    user: "0"
     volumes:
       - ./deploy/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro
+      # On-disk export queues (file_storage/queue): survive a restart.
+      - otelcol-queue:/var/lib/otelcol
     ports: ["4317:4317", "4318:4318", "13133:13133"]
     networks:
       default:
@@ -126,6 +131,7 @@ services:
     depends_on: [prometheus, tempo, loki]
 
 volumes:
+  otelcol-queue:
   tempo-data:
   loki-data:
   prometheus-data:

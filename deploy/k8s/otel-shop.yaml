@@ -70,9 +70,26 @@ data:
     # `spanmetrics/exemplars`. An exemplar taken before sampling, by the SDK or
     # by the full `spanmetrics`, points at a trace Tempo most likely dropped:
     # with the 10% baseline only ~1 in 4 of those links opened a trace.
+    #
+    # Durable delivery: the Tempo and Loki exporters queue on disk
+    # (`file_storage/queue`) and retry until the backend is back, so a backend
+    # outage, or a collector restart during one, loses nothing until the queue
+    # is full. Spans still inside the tail sampler's decision_wait are in memory
+    # only. scripts/outage-check.sh proves it end to end.
     extensions:
       health_check:
         endpoint: 0.0.0.0:13133
+      # Persistent sending queues. The directory must be a volume that outlives
+      # the container (compose: a volume; chart: an emptyDir, which survives
+      # container restarts and OOM kills within the pod).
+      file_storage/queue:
+        directory: /var/lib/otelcol/queue
+        create_directory: true
+        timeout: 2s
+        compaction:
+          on_start: true
+          on_rebound: true
+          directory: /var/lib/otelcol/queue
     receivers:
       otlp:
         protocols:
@@ -163,12 +180,35 @@ data:
           ttl: 5s
           max_items: 10000
     exporters:
+      # Both backend exporters: a batch that cannot be delivered stays in the
+      # on-disk queue and is retried with backoff for as long as it takes
+      # (max_elapsed_time 0); the queue, not a retry deadline, bounds what is
+      # buffered. When it is full, new batches are refused
+      # (otelcol_exporter_enqueue_failed_*): OTelCollectorExportQueueNearlyFull
+      # pages before that, OTelCollectorExportStalled tickets a backend that
+      # takes nothing.
       otlp/tempo:
         endpoint: ${env:TEMPO_OTLP_ENDPOINT}
         tls:
           insecure: true
+        sending_queue:
+          enabled: true
+          storage: file_storage/queue
+          queue_size: 5000
+        retry_on_failure:
+          enabled: true
+          max_interval: 30s
+          max_elapsed_time: 0s
       otlphttp/loki:
         endpoint: ${env:LOKI_OTLP_ENDPOINT}
+        sending_queue:
+          enabled: true
+          storage: file_storage/queue
+          queue_size: 5000
+        retry_on_failure:
+          enabled: true
+          max_interval: 30s
+          max_elapsed_time: 0s
       prometheus:
         endpoint: 0.0.0.0:8889
         # Promote resource attributes (service.name, deployment.environment...)
@@ -184,7 +224,7 @@ data:
       debug:
         verbosity: basic
     service:
-      extensions: [health_check]
+      extensions: [health_check, file_storage/queue]
       telemetry:
         metrics:
           readers:
@@ -504,8 +544,8 @@ data:
         },
         {
           "type": "timeseries",
-          "title": "Exporter queue size",
-          "description": "",
+          "title": "Export queue fill",
+          "description": "Batches waiting in each exporter's sending queue (on disk for Tempo and Loki), as a share of its capacity. Rising while *sent* is flat: the backend is down and data is buffering (OTelCollectorExportStalled). Over 80%: OTelCollectorExportQueueNearlyFull pages.",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"
@@ -516,14 +556,95 @@ data:
                 "type": "prometheus",
                 "uid": "prometheus"
               },
-              "expr": "max by (exporter) (otelcol_exporter_queue_size)",
+              "expr": "max by (exporter) (otelcol_exporter_queue_size / otelcol_exporter_queue_capacity)",
               "refId": "A",
               "legendFormat": "{{exporter}}"
             }
           ],
           "fieldConfig": {
             "defaults": {
-              "unit": "short",
+              "unit": "percentunit",
+              "custom": {
+                "drawStyle": "line",
+                "lineWidth": 1,
+                "fillOpacity": 10,
+                "showPoints": "never",
+                "spanNulls": true,
+                "stacking": {
+                  "mode": "none",
+                  "group": "A"
+                },
+                "thresholdsStyle": {
+                  "mode": "dashed"
+                }
+              },
+              "thresholds": {
+                "mode": "absolute",
+                "steps": [
+                  {
+                    "color": "green",
+                    "value": null
+                  },
+                  {
+                    "color": "red",
+                    "value": 0.8
+                  }
+                ]
+              },
+              "min": 0,
+              "max": 1
+            },
+            "overrides": []
+          },
+          "options": {
+            "legend": {
+              "displayMode": "list",
+              "placement": "bottom"
+            },
+            "tooltip": {
+              "mode": "multi",
+              "sort": "desc"
+            }
+          },
+          "id": 5,
+          "gridPos": {
+            "x": 0,
+            "y": 9,
+            "w": 8,
+            "h": 8
+          }
+        },
+        {
+          "type": "timeseries",
+          "title": "Exporter sent / dropped by a full queue",
+          "description": "Items delivered per exporter, and items refused because the sending queue was full (lost). After an outage *sent* spikes while the backlog drains.",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "targets": [
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "expr": "sum by (exporter) (rate(otelcol_exporter_sent_spans_total[$__rate_interval]) or rate(otelcol_exporter_sent_log_records_total[$__rate_interval]) or rate(otelcol_exporter_sent_metric_points_total[$__rate_interval]))",
+              "refId": "A",
+              "legendFormat": "sent {{exporter}}"
+            },
+            {
+              "datasource": {
+                "type": "prometheus",
+                "uid": "prometheus"
+              },
+              "expr": "sum by (exporter) (rate(otelcol_exporter_enqueue_failed_spans_total[$__rate_interval]) or rate(otelcol_exporter_enqueue_failed_log_records_total[$__rate_interval]) or rate(otelcol_exporter_enqueue_failed_metric_points_total[$__rate_interval]))",
+              "refId": "B",
+              "legendFormat": "dropped {{exporter}}"
+            }
+          ],
+          "fieldConfig": {
+            "defaults": {
+              "unit": "cps",
               "custom": {
                 "drawStyle": "line",
                 "lineWidth": 1,
@@ -548,11 +669,11 @@ data:
               "sort": "desc"
             }
           },
-          "id": 5,
+          "id": 6,
           "gridPos": {
-            "x": 0,
+            "x": 8,
             "y": 9,
-            "w": 12,
+            "w": 8,
             "h": 8
           }
         },
@@ -602,16 +723,16 @@ data:
               "sort": "desc"
             }
           },
-          "id": 6,
+          "id": 7,
           "gridPos": {
-            "x": 12,
+            "x": 16,
             "y": 9,
-            "w": 12,
+            "w": 8,
             "h": 8
           }
         },
         {
-          "id": 7,
+          "id": 8,
           "type": "row",
           "title": "Tail sampling (what Tempo keeps)",
           "collapsed": false,
@@ -672,7 +793,7 @@ data:
             "graphMode": "none",
             "textMode": "value"
           },
-          "id": 8,
+          "id": 9,
           "gridPos": {
             "x": 0,
             "y": 18,
@@ -726,7 +847,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 9,
+          "id": 10,
           "gridPos": {
             "x": 6,
             "y": 18,
@@ -780,7 +901,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 10,
+          "id": 11,
           "gridPos": {
             "x": 15,
             "y": 18,
@@ -843,7 +964,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 11,
+          "id": 12,
           "gridPos": {
             "x": 0,
             "y": 26,
@@ -852,7 +973,7 @@ data:
           }
         },
         {
-          "id": 12,
+          "id": 13,
           "type": "row",
           "title": "Scale-out (gateways -> samplers, routed by trace ID)",
           "collapsed": false,
@@ -910,7 +1031,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 13,
+          "id": 14,
           "gridPos": {
             "x": 0,
             "y": 35,
@@ -965,7 +1086,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 14,
+          "id": 15,
           "gridPos": {
             "x": 8,
             "y": 35,
@@ -1021,7 +1142,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 15,
+          "id": 16,
           "gridPos": {
             "x": 16,
             "y": 35,
@@ -1030,7 +1151,7 @@ data:
           }
         },
         {
-          "id": 16,
+          "id": 17,
           "type": "row",
           "title": "Backends",
           "collapsed": false,
@@ -1090,7 +1211,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 17,
+          "id": 18,
           "gridPos": {
             "x": 0,
             "y": 44,
@@ -1144,7 +1265,7 @@ data:
               "sort": "desc"
             }
           },
-          "id": 18,
+          "id": 19,
           "gridPos": {
             "x": 12,
             "y": 44,
@@ -3329,7 +3450,7 @@ spec:
         app.kubernetes.io/name: otel-collector
         app.kubernetes.io/instance: otel-shop
       annotations:
-        checksum/config: d15d0e95b561caaee5df06629fec027d2b92e96b0b4377e36d86c4507f630774
+        checksum/config: e6d4ba7d14c27caacf3544648e259c29ccc891afed55bb76e9b056098e791dbe
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -3378,10 +3499,18 @@ spec:
             - name: config
               mountPath: /etc/otelcol
               readOnly: true
+            # On-disk export queues (file_storage/queue in the configs).
+            - name: queue
+              mountPath: /var/lib/otelcol
       volumes:
         - name: config
           configMap:
             name: otel-shop-collector
+        # An emptyDir outlives container restarts (crash, OOM kill, config
+        # rollout of the container only) but not the pod.
+        - name: queue
+          emptyDir:
+            sizeLimit: 1Gi
 ---
 # Source: otel-shop/templates/loadgen.yaml
 apiVersion: apps/v1
@@ -3817,8 +3946,9 @@ spec:
       rules:
       - alert: OTelCollectorExportFailures
         annotations:
-          description: The collector cannot deliver telemetry through {{ $labels.exporter
-            }}; data is being retried and may be dropped.
+          description: The collector gave up on telemetry through {{ $labels.exporter
+            }} (a permanent error, or an exporter without unlimited retries); that data
+            is dropped.
           runbook_url: docs/runbooks.md#otel-collector-export-failures
           summary: Collector exporter {{ $labels.exporter }} is failing
         expr: |
@@ -3830,6 +3960,37 @@ spec:
         for: 5m
         labels:
           severity: ticket
+      - alert: OTelCollectorExportStalled
+        annotations:
+          description: '{{ $labels.exporter }} has a backlog and has sent nothing for
+            5 minutes. Telemetry is buffered on disk and will be delivered when the backend
+            is back.'
+          runbook_url: docs/runbooks.md#otel-collector-export-stalled
+          summary: Collector exporter {{ $labels.exporter }} delivers nothing; data is
+            queueing
+        expr: |
+          max by (exporter) (otelcol_exporter_queue_size) > 0
+          and on (exporter)
+          sum by (exporter) (
+              rate(otelcol_exporter_sent_spans_total[5m])
+            or rate(otelcol_exporter_sent_metric_points_total[5m])
+            or rate(otelcol_exporter_sent_log_records_total[5m])
+          ) == 0
+        for: 5m
+        labels:
+          severity: ticket
+      - alert: OTelCollectorExportQueueNearlyFull
+        annotations:
+          description: The on-disk sending queue for {{ $labels.exporter }} is nearly
+            full; when it is full new telemetry is dropped.
+          runbook_url: docs/runbooks.md#otel-collector-export-queue-nearly-full
+          summary: Collector exporter {{ $labels.exporter }} queue is {{ $value | humanizePercentage
+            }} full
+        expr: |
+          max by (exporter) (otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.8
+        for: 2m
+        labels:
+          severity: page
       - alert: OTelCollectorRefusingData
         annotations:
           description: The memory limiter or a full queue is rejecting incoming telemetry;

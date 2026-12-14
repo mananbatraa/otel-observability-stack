@@ -135,10 +135,18 @@ spec:
             - name: config
               mountPath: /etc/otelcol
               readOnly: true
+            # On-disk export queues (file_storage/queue in the configs).
+            - name: queue
+              mountPath: /var/lib/otelcol
       volumes:
         - name: config
           configMap:
             name: {{ include "otel-shop.fullname" $root }}-collector
+        # An emptyDir outlives container restarts (crash, OOM kill, config
+        # rollout of the container only) but not the pod.
+        - name: queue
+          emptyDir:
+            sizeLimit: {{ $root.Values.collector.queueStorage.sizeLimit }}
 ---
 apiVersion: v1
 kind: Service

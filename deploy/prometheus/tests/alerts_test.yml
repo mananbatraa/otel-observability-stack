@@ -95,8 +95,68 @@ tests:
               exporter: otlphttp/loki
             exp_annotations:
               summary: "Collector exporter otlphttp/loki is failing"
-              description: "The collector cannot deliver telemetry through otlphttp/loki; data is being retried and may be dropped."
+              description: "The collector gave up on telemetry through otlphttp/loki (a permanent error, or an exporter without unlimited retries); that data is dropped."
               runbook_url: docs/runbooks.md#otel-collector-export-failures
+
+  # Tempo is down: the otlp/tempo queue holds batches and nothing is sent.
+  # Loki is fine (queue drains, records are sent); prometheus has nothing
+  # queued. Only Tempo's exporter alerts.
+  - name: export stalled on a backend outage
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",data_type="traces",job="otel-collector",instance="otel-collector:8888"}'
+        values: '0 0 0 3 8 14 20 27 33 40 46 52 58 64 70 76 82 88 94 100 106'
+      - series: 'otelcol_exporter_sent_spans_total{exporter="otlp/tempo",data_type="traces",job="otel-collector",instance="otel-collector:8888"}'
+        values: '0 100 200 300 300x17'
+      - series: 'otelcol_exporter_queue_size{exporter="otlphttp/loki",data_type="logs",job="otel-collector",instance="otel-collector:8888"}'
+        values: '2x20'
+      - series: 'otelcol_exporter_sent_log_records_total{exporter="otlphttp/loki",data_type="logs",job="otel-collector",instance="otel-collector:8888"}'
+        values: '0+500x20'
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/idle",data_type="traces",job="otel-collector",instance="otel-collector:8888"}'
+        values: '0x20'
+      - series: 'otelcol_exporter_sent_spans_total{exporter="otlp/idle",data_type="traces",job="otel-collector",instance="otel-collector:8888"}'
+        values: '0x20'
+    alert_rule_test:
+      # 3m into the outage the 5m rate still sees the last sends.
+      - eval_time: 6m
+        alertname: OTelCollectorExportStalled
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: OTelCollectorExportStalled
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              exporter: otlp/tempo
+            exp_annotations:
+              summary: "Collector exporter otlp/tempo delivers nothing; data is queueing"
+              description: "otlp/tempo has a backlog and has sent nothing for 5 minutes. Telemetry is buffered on disk and will be delivered when the backend is back."
+              runbook_url: docs/runbooks.md#otel-collector-export-stalled
+
+  - name: export queue nearly full
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",data_type="traces",job="otel-collector",instance="otel-collector:8888"}'
+        values: '3000 3500 4000 4500x10'
+      - series: 'otelcol_exporter_queue_capacity{exporter="otlp/tempo",data_type="traces",job="otel-collector",instance="otel-collector:8888"}'
+        values: '5000x13'
+      - series: 'otelcol_exporter_queue_size{exporter="otlphttp/loki",data_type="logs",job="otel-collector",instance="otel-collector:8888"}'
+        values: '3500x13'
+      - series: 'otelcol_exporter_queue_capacity{exporter="otlphttp/loki",data_type="logs",job="otel-collector",instance="otel-collector:8888"}'
+        values: '5000x13'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: OTelCollectorExportQueueNearlyFull
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: OTelCollectorExportQueueNearlyFull
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              exporter: otlp/tempo
+            exp_annotations:
+              summary: "Collector exporter otlp/tempo queue is 90% full"
+              description: "The on-disk sending queue for otlp/tempo is nearly full; when it is full new telemetry is dropped."
+              runbook_url: docs/runbooks.md#otel-collector-export-queue-nearly-full
 
   - name: receiver refusing data
     interval: 1m

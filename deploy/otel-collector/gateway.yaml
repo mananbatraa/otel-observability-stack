@@ -19,6 +19,17 @@
 extensions:
   health_check:
     endpoint: 0.0.0.0:13133
+  # Logs go straight to Loki from here, through an on-disk queue like the
+  # samplers' (see config.yaml). Traces are handed to the samplers, which
+  # queue them on disk in front of Tempo.
+  file_storage/queue:
+    directory: /var/lib/otelcol/queue
+    create_directory: true
+    timeout: 2s
+    compaction:
+      on_start: true
+      on_rebound: true
+      directory: /var/lib/otelcol/queue
 
 receivers:
   otlp:
@@ -73,6 +84,14 @@ exporters:
         timeout: 1s
   otlphttp/loki:
     endpoint: ${env:LOKI_OTLP_ENDPOINT}
+    sending_queue:
+      enabled: true
+      storage: file_storage/queue
+      queue_size: 5000
+    retry_on_failure:
+      enabled: true
+      max_interval: 30s
+      max_elapsed_time: 0s
   prometheus:
     endpoint: 0.0.0.0:8889
     resource_to_telemetry_conversion:
@@ -81,7 +100,7 @@ exporters:
     metric_expiration: 2m
 
 service:
-  extensions: [health_check]
+  extensions: [health_check, file_storage/queue]
   telemetry:
     metrics:
       readers:

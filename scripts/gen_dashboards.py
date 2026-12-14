@@ -331,8 +331,23 @@ def pipeline_dashboard() -> dict[str, Any]:
             target(f"sum(rate(otelcol_receiver_refused_{sig}_total[$__rate_interval]))", "refused", "B"),
             target(f"sum by (exporter) (rate(otelcol_exporter_send_failed_{sig}_total[$__rate_interval]))", "failed {{exporter}}", "C"),
         ], unit="cps"), w=8)
-    L.add(timeseries("Exporter queue size", [target("max by (exporter) (otelcol_exporter_queue_size)", "{{exporter}}")]), w=12)
-    L.add(timeseries("Collector memory", [target("max(otelcol_process_memory_rss_bytes)", "rss")], unit="bytes"), w=12)
+    L.add(timeseries("Export queue fill", [target(
+        "max by (exporter) (otelcol_exporter_queue_size / otelcol_exporter_queue_capacity)", "{{exporter}}")],
+        unit="percentunit", min_=0, max_=1, thresholds=[(0.8, "red")],
+        desc="Batches waiting in each exporter's sending queue (on disk for Tempo and Loki), as a share of "
+             "its capacity. Rising while *sent* is flat: the backend is down and data is buffering "
+             "(OTelCollectorExportStalled). Over 80%: OTelCollectorExportQueueNearlyFull pages."), w=8)
+    L.add(timeseries("Exporter sent / dropped by a full queue", [
+        target("sum by (exporter) (rate(otelcol_exporter_sent_spans_total[$__rate_interval])"
+               " or rate(otelcol_exporter_sent_log_records_total[$__rate_interval])"
+               " or rate(otelcol_exporter_sent_metric_points_total[$__rate_interval]))", "sent {{exporter}}", "A"),
+        target("sum by (exporter) (rate(otelcol_exporter_enqueue_failed_spans_total[$__rate_interval])"
+               " or rate(otelcol_exporter_enqueue_failed_log_records_total[$__rate_interval])"
+               " or rate(otelcol_exporter_enqueue_failed_metric_points_total[$__rate_interval]))",
+               "dropped {{exporter}}", "B"),
+    ], unit="cps", desc="Items delivered per exporter, and items refused because the sending queue was full "
+                        "(lost). After an outage *sent* spikes while the backlog drains."), w=8)
+    L.add(timeseries("Collector memory", [target("max(otelcol_process_memory_rss_bytes)", "rss")], unit="bytes"), w=8)
 
     L.row("Tail sampling (what Tempo keeps)")
     L.add(stat("Share of spans stored in Tempo",

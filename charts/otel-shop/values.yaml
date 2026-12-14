@@ -83,6 +83,12 @@ collector:
   resources:
     requests: { cpu: 100m, memory: 128Mi }
     limits: { memory: 512Mi }
+  # The Tempo and Loki exporters queue on disk (file_storage/queue) and
+  # retry until the backend is back, so an outage or a collector container
+  # restart loses no telemetry. The queue lives in an emptyDir capped here;
+  # the kubelet evicts the pod if it grows past the limit.
+  queueStorage:
+    sizeLimit: 1Gi
   # Create a ServiceMonitor (prometheus-operator) for the collector's
   # application-metrics endpoint (:8889) and its own telemetry (:8888).
   serviceMonitor:

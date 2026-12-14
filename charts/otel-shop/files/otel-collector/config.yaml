@@ -18,9 +18,26 @@
 # `spanmetrics/exemplars`. An exemplar taken before sampling, by the SDK or
 # by the full `spanmetrics`, points at a trace Tempo most likely dropped:
 # with the 10% baseline only ~1 in 4 of those links opened a trace.
+#
+# Durable delivery: the Tempo and Loki exporters queue on disk
+# (`file_storage/queue`) and retry until the backend is back, so a backend
+# outage, or a collector restart during one, loses nothing until the queue
+# is full. Spans still inside the tail sampler's decision_wait are in memory
+# only. scripts/outage-check.sh proves it end to end.
 extensions:
   health_check:
     endpoint: 0.0.0.0:13133
+  # Persistent sending queues. The directory must be a volume that outlives
+  # the container (compose: a volume; chart: an emptyDir, which survives
+  # container restarts and OOM kills within the pod).
+  file_storage/queue:
+    directory: /var/lib/otelcol/queue
+    create_directory: true
+    timeout: 2s
+    compaction:
+      on_start: true
+      on_rebound: true
+      directory: /var/lib/otelcol/queue
 
 receivers:
   otlp:
@@ -116,12 +133,35 @@ connectors:
       max_items: 10000
 
 exporters:
+  # Both backend exporters: a batch that cannot be delivered stays in the
+  # on-disk queue and is retried with backoff for as long as it takes
+  # (max_elapsed_time 0); the queue, not a retry deadline, bounds what is
+  # buffered. When it is full, new batches are refused
+  # (otelcol_exporter_enqueue_failed_*): OTelCollectorExportQueueNearlyFull
+  # pages before that, OTelCollectorExportStalled tickets a backend that
+  # takes nothing.
   otlp/tempo:
     endpoint: ${env:TEMPO_OTLP_ENDPOINT}
     tls:
       insecure: true
+    sending_queue:
+      enabled: true
+      storage: file_storage/queue
+      queue_size: 5000
+    retry_on_failure:
+      enabled: true
+      max_interval: 30s
+      max_elapsed_time: 0s
   otlphttp/loki:
     endpoint: ${env:LOKI_OTLP_ENDPOINT}
+    sending_queue:
+      enabled: true
+      storage: file_storage/queue
+      queue_size: 5000
+    retry_on_failure:
+      enabled: true
+      max_interval: 30s
+      max_elapsed_time: 0s
   prometheus:
     endpoint: 0.0.0.0:8889
     # Promote resource attributes (service.name, deployment.environment...)
@@ -138,7 +178,7 @@ exporters:
     verbosity: basic
 
 service:
-  extensions: [health_check]
+  extensions: [health_check, file_storage/queue]
   telemetry:
     metrics:
       readers:

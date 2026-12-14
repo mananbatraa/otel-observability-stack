@@ -59,8 +59,42 @@ groups:
           severity: ticket
         annotations:
           summary: "Collector exporter {{ $labels.exporter }} is failing"
-          description: "The collector cannot deliver telemetry through {{ $labels.exporter }}; data is being retried and may be dropped."
+          description: "The collector gave up on telemetry through {{ $labels.exporter }} (a permanent error, or an exporter without unlimited retries); that data is dropped."
           runbook_url: docs/runbooks.md#otel-collector-export-failures
+
+      - alert: OTelCollectorExportStalled
+        # The Tempo and Loki exporters retry without a deadline from an
+        # on-disk queue, so a backend outage does not show up as send
+        # failures: it shows up as a queue that holds data while nothing is
+        # delivered. Nothing is lost yet; it pages once the queue fills.
+        expr: |
+          max by (exporter) (otelcol_exporter_queue_size) > 0
+          and on (exporter)
+          sum by (exporter) (
+              rate(otelcol_exporter_sent_spans_total[5m])
+            or rate(otelcol_exporter_sent_metric_points_total[5m])
+            or rate(otelcol_exporter_sent_log_records_total[5m])
+          ) == 0
+        for: 5m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Collector exporter {{ $labels.exporter }} delivers nothing; data is queueing"
+          description: "{{ $labels.exporter }} has a backlog and has sent nothing for 5 minutes. Telemetry is buffered on disk and will be delivered when the backend is back."
+          runbook_url: docs/runbooks.md#otel-collector-export-stalled
+
+      - alert: OTelCollectorExportQueueNearlyFull
+        # Once the queue is full the exporter refuses new batches
+        # (otelcol_exporter_enqueue_failed_*): that data is gone.
+        expr: |
+          max by (exporter) (otelcol_exporter_queue_size / otelcol_exporter_queue_capacity) > 0.8
+        for: 2m
+        labels:
+          severity: page
+        annotations:
+          summary: "Collector exporter {{ $labels.exporter }} queue is {{ $value | humanizePercentage }} full"
+          description: "The on-disk sending queue for {{ $labels.exporter }} is nearly full; when it is full new telemetry is dropped."
+          runbook_url: docs/runbooks.md#otel-collector-export-queue-nearly-full
 
       - alert: OTelCollectorRefusingData
         expr: |

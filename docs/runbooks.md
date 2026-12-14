@@ -75,13 +75,43 @@ availability budget, but loses sales). The demo restocks every
 
 ## otel-collector-export-failures
 
-`OTelCollectorExportFailures` (ticket): the collector cannot deliver to a
-backend (the `exporter` label says which). Data is retried from the
-exporter queue and dropped once the queue is full.
+`OTelCollectorExportFailures` (ticket): the collector gave up on data for
+a backend (the `exporter` label says which) and dropped it. The Tempo and
+Loki exporters retry transient errors without a deadline, so for them this
+means a permanent error (a 4xx such as an oversized or malformed batch); an
+outage shows up as `OTelCollectorExportStalled` instead.
 
 1. **Telemetry pipeline** -> *failed* series and *Exporter queue size*.
 2. Collector logs: `docker compose logs otel-collector | grep -i "exporting failed"`.
 3. Check the backend (`tempo:3200/ready`, `loki:3100/ready`).
+
+## otel-collector-export-stalled
+
+`OTelCollectorExportStalled` (ticket): an exporter has a backlog and has
+delivered nothing for 5 minutes, almost always because its backend (the
+`exporter` label: `otlp/tempo` or `otlphttp/loki`) is down or unreachable.
+Nothing is lost yet: batches wait in the on-disk queue
+(`file_storage/queue`, `/var/lib/otelcol/queue`) and are retried with
+backoff (up to 30s apart) until the backend answers, and they survive a
+collector restart.
+
+1. **Telemetry pipeline** -> *Export queue fill*: which exporter, how fast
+   it is filling.
+2. Check the backend (`tempo:3200/ready`, `loki:3100/ready`) and its logs.
+3. Do not delete the collector's queue volume: it is the backlog. Once the
+   backend is back the queue drains on its own (watch *sent* recover).
+
+## otel-collector-export-queue-nearly-full
+
+`OTelCollectorExportQueueNearlyFull` (page): an exporter's on-disk queue
+is over 80% of its 5000 batches. When it is full new batches are refused
+(`otelcol_exporter_enqueue_failed_*`) and that telemetry is lost.
+
+1. Fix the backend first (see `OTelCollectorExportStalled`).
+2. To buy time, lower what is sent: `TAIL_SAMPLING_PERCENT` for traces.
+3. Raising `queue_size` needs disk: in Kubernetes the queue is an emptyDir
+   capped at `collector.queueStorage.sizeLimit` (the pod is evicted above
+   it).
 
 ## otel-collector-refusing-data
 

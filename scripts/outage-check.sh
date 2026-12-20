@@ -9,8 +9,15 @@
 # exporter defaults (in-memory queue, 5-minute retry budget) the restart
 # empties the queue and every checkout below is lost.
 #
+# On Kubernetes (PLATFORM=k8s, run by scripts/kind-smoke.sh) the backends
+# are scaled to zero and every collector pod is deleted, not just restarted:
+# the replacement pods must find the backlog on the same
+# PersistentVolumeClaims (collector.queueStorage.persistence.enabled). With
+# the default emptyDir the backlog goes with the pod and this check fails.
+#
 #   docker compose up -d && ./scripts/outage-check.sh
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.scale-out.yml ./scripts/outage-check.sh
+#   PLATFORM=k8s ./scripts/outage-check.sh   # with the kind-smoke port-forwards up
 set -euo pipefail
 
 STOREFRONT=${STOREFRONT:-http://localhost:8080}
@@ -19,6 +26,10 @@ LOKI=${LOKI:-http://localhost:3100}
 PROM=${PROM:-http://localhost:9090}
 TIMEOUT=${TIMEOUT:-180}
 COUNT=${COUNT:-8}
+PLATFORM=${PLATFORM:-compose}
+SHOP_NS=${SHOP_NS:-shop}
+BACKEND_NS=${BACKEND_NS:-observability}
+COLLECTORS='app.kubernetes.io/name in (otel-collector,otel-collector-sampler)'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok   $*"; }
@@ -39,21 +50,49 @@ prom_true() {
   curl -fsS -G "$PROM/api/v1/query" --data-urlencode "query=$1" | json 'len(d["data"]["result"]) > 0 or sys.exit(1)'
 }
 
-backends_up() {
-  docker compose start tempo loki >/dev/null 2>&1 || true
-}
+case "$PLATFORM" in
+  compose)
+    collectors=$(docker compose ps --services | grep '^otel-collector' | xargs)
+    [[ -n "$collectors" ]] || fail "no otel-collector services running"
+    backends_down() { docker compose stop tempo loki >/dev/null; }
+    backends_up() { docker compose start tempo loki >/dev/null; }
+    # shellcheck disable=SC2086 # one word per service
+    collectors_restart() { docker compose restart $collectors >/dev/null; }
+    ;;
+  k8s)
+    collectors=$(kubectl -n "$SHOP_NS" get statefulset,deployment -l "$COLLECTORS" -o name | xargs)
+    [[ -n "$collectors" ]] || fail "no collector workloads in namespace $SHOP_NS"
+    backends_down() {
+      kubectl -n "$BACKEND_NS" scale statefulset tempo loki --replicas=0 >/dev/null
+      kubectl -n "$BACKEND_NS" wait --for=delete pod/tempo-0 pod/loki-0 --timeout=180s >/dev/null 2>&1 || true
+    }
+    backends_up() { kubectl -n "$BACKEND_NS" scale statefulset tempo loki --replicas=1 >/dev/null; }
+    # Delete the pods: a container restart keeps even an emptyDir, a new
+    # pod keeps only what is on a PersistentVolumeClaim.
+    collectors_restart() {
+      local before after w
+      before=$(kubectl -n "$SHOP_NS" get pods -l "$COLLECTORS" -o jsonpath='{.items[*].metadata.uid}')
+      kubectl -n "$SHOP_NS" delete pod -l "$COLLECTORS" --wait=true >/dev/null
+      for w in $collectors; do
+        kubectl -n "$SHOP_NS" rollout status "$w" --timeout=180s >/dev/null
+      done
+      after=$(kubectl -n "$SHOP_NS" get pods -l "$COLLECTORS" -o jsonpath='{.items[*].metadata.uid}')
+      for uid in $after; do
+        [[ " $before " != *" $uid "* ]] || fail "collector pod $uid was not replaced"
+      done
+    }
+    ;;
+  *) fail "PLATFORM must be compose or k8s, not $PLATFORM" ;;
+esac
 # Never leave the stack without its backends, whatever happens below.
-trap backends_up EXIT
-
-collectors=$(docker compose ps --services | grep '^otel-collector' | xargs)
-[[ -n "$collectors" ]] || fail "no otel-collector services running"
+trap 'backends_up 2>/dev/null || true' EXIT
 
 retry "storefront is ready" curl -fsS "$STOREFRONT/readyz"
 retry "tempo is ready" curl -fsS "$TEMPO/ready"
 retry "loki is ready" curl -fsS "$LOKI/ready"
 retry "prometheus is ready" curl -fsS "$PROM/-/ready"
 
-docker compose stop tempo loki >/dev/null
+backends_down
 pass "stopped tempo and loki"
 
 trace_ids=()
@@ -74,12 +113,15 @@ sleep 20
 retry "otlp/tempo has a backlog" prom_true 'max(otelcol_exporter_queue_size{exporter="otlp/tempo"}) > 0'
 retry "otlphttp/loki has a backlog" prom_true 'max(otelcol_exporter_queue_size{exporter="otlphttp/loki"}) > 0'
 
-# shellcheck disable=SC2086 # one word per service
-docker compose restart $collectors >/dev/null
-pass "restarted $collectors with the backends still down"
+collectors_restart
+if [[ "$PLATFORM" == k8s ]]; then
+  pass "deleted every collector pod ($collectors) with the backends still down; replacements are ready"
+else
+  pass "restarted $collectors with the backends still down"
+fi
 sleep 15   # the restarted collectors reload their queues and keep retrying
 
-docker compose start tempo loki >/dev/null
+backends_up
 pass "started tempo and loki"
 retry "tempo is ready again" curl -fsS "$TEMPO/ready"
 retry "loki is ready again" curl -fsS "$LOKI/ready"
@@ -109,4 +151,4 @@ done
 retry "the backlog drained" prom_true \
   'max(otelcol_exporter_queue_size{exporter=~"otlp/tempo|otlphttp/loki"}) < 50'
 
-echo "outage check: all $COUNT checkouts survived a backend outage and a collector restart"
+echo "outage check ($PLATFORM): all $COUNT checkouts survived a backend outage and a collector restart"

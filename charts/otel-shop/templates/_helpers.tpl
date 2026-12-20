@@ -75,15 +75,18 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 {{- end -}}
 
 {{/*
-One collector tier: Deployment + Service. Takes a dict with root, name,
+One collector tier: Deployment + Service, or StatefulSet + Service when
+collector.queueStorage.persistence.enabled (one PersistentVolumeClaim per
+pod, so the export queue survives the pod). Takes a dict with root, name,
 component, replicas, args, env (map), headless (bool) and checksum.
 */}}
 {{- define "otel-shop.collector" -}}
 {{- $root := .root }}
 {{- $ctx := dict "root" $root "component" .component }}
+{{- $pvc := $root.Values.collector.queueStorage.persistence }}
 ---
 apiVersion: apps/v1
-kind: Deployment
+kind: {{ ternary "StatefulSet" "Deployment" $pvc.enabled }}
 metadata:
   name: {{ .name }}
   labels:
@@ -91,6 +94,20 @@ metadata:
     {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
 spec:
   replicas: {{ .replicas }}
+  {{- if $pvc.enabled }}
+  serviceName: {{ .name }}
+  # Collectors share no state with each other: start and stop them all at
+  # once rather than one by one.
+  podManagementPolicy: Parallel
+  # A claim outlives its pod: a replacement pod (rollout, eviction, node
+  # drain) mounts the same volume and sends the backlog the old one left.
+  # Scaling down keeps the claims of the removed pods, so scaling back up
+  # picks their backlogs up again. Uninstalling deletes them unless
+  # collector.queueStorage.persistence.retainOnUninstall.
+  persistentVolumeClaimRetentionPolicy:
+    whenScaled: Retain
+    whenDeleted: {{ ternary "Retain" "Delete" $pvc.retainOnUninstall }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "otel-shop.selectorLabels" $ctx | nindent 6 }}
@@ -105,6 +122,13 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         {{- toYaml $root.Values.podSecurityContext | nindent 8 }}
+        {{- if $pvc.enabled }}
+        # A fresh block volume's root is owned by root; make it writable by
+        # the collector's group (only when the ownership is wrong, so a big
+        # backlog does not slow every start).
+        fsGroup: {{ $root.Values.podSecurityContext.runAsGroup }}
+        fsGroupChangePolicy: OnRootMismatch
+        {{- end }}
       containers:
         - name: otel-collector
           image: "{{ $root.Values.collector.image.repository }}:{{ $root.Values.collector.image.tag }}"
@@ -142,11 +166,29 @@ spec:
         - name: config
           configMap:
             name: {{ include "otel-shop.fullname" $root }}-collector
-        # An emptyDir outlives container restarts (crash, OOM kill, config
-        # rollout of the container only) but not the pod.
+        {{- if not $pvc.enabled }}
+        # An emptyDir outlives container restarts (crash, OOM kill) but not
+        # the pod: a rollout, eviction or drain drops the backlog. Turn on
+        # collector.queueStorage.persistence to keep it.
         - name: queue
           emptyDir:
             sizeLimit: {{ $root.Values.collector.queueStorage.sizeLimit }}
+        {{- end }}
+  {{- if $pvc.enabled }}
+  volumeClaimTemplates:
+    - metadata:
+        name: queue
+        labels:
+          {{- include "otel-shop.selectorLabels" $ctx | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        {{- with $pvc.storageClassName }}
+        storageClassName: {{ . | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ $pvc.size }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: Service

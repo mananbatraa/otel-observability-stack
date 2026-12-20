@@ -85,10 +85,22 @@ collector:
     limits: { memory: 512Mi }
   # The Tempo and Loki exporters queue on disk (file_storage/queue) and
   # retry until the backend is back, so an outage or a collector container
-  # restart loses no telemetry. The queue lives in an emptyDir capped here;
-  # the kubelet evicts the pod if it grows past the limit.
+  # restart loses no telemetry. By default the queue lives in an emptyDir
+  # capped here (the kubelet evicts the pod if it grows past the limit),
+  # which survives a container restart but not the pod.
   queueStorage:
     sizeLimit: 1Gi
+    # Run each collector tier as a StatefulSet with one PersistentVolumeClaim
+    # per pod instead, so the backlog also survives a pod being replaced
+    # (rollout, eviction, node drain): the new pod mounts the same claim and
+    # sends what the old one queued.
+    persistence:
+      enabled: false
+      size: 2Gi
+      # Empty: the cluster's default StorageClass.
+      storageClassName: ""
+      # Keep the claims (and any unsent backlog) on `helm uninstall`.
+      retainOnUninstall: false
   # Create a ServiceMonitor (prometheus-operator) for the collector's
   # application-metrics endpoint (:8889) and its own telemetry (:8888).
   serviceMonitor:

@@ -300,3 +300,40 @@ all three configs.
 
 Next ideas: StatefulSet + PVC for the samplers so the queue survives pod
 deletion; label the Scale-out panels by `collector_instance`.
+
+## Improvement - Dec 20, 1:20 PM (export queues that survive the pod)
+
+Why: the chart kept the on-disk export queues in an emptyDir, which
+survives a container restart but not the pod, so a rollout, eviction or
+node drain during a Tempo/Loki outage dropped the backlog (the gap noted
+at the end of the previous run).
+
+Done:
+- `collector.queueStorage.persistence` (enabled, size, storageClassName,
+  retainOnUninstall). On: every collector tier renders as a StatefulSet
+  (serviceName = its Service, `podManagementPolicy: Parallel`,
+  `persistentVolumeClaimRetentionPolicy.whenScaled: Retain`, whenDeleted
+  Delete unless retainOnUninstall) with a `queue` volumeClaimTemplate
+  (ReadWriteOnce) at /var/lib/otelcol and `fsGroup: 65532` +
+  `fsGroupChangePolicy: OnRootMismatch`. Off (default): unchanged
+  Deployment + emptyDir.
+- `scripts/outage-check.sh` takes `PLATFORM=k8s`: scales the tempo and
+  loki StatefulSets to 0, deletes every collector pod, waits for the
+  rollouts, checks every pod UID changed, scales the backends back. The
+  compose path is the same as before. `kind-smoke.sh` runs it when the
+  release has persistence on; `deploy/kind/otel-shop.yaml` turns it on.
+- `tools/configcheck/persistence_test.go`: 3 tests rendering the chart with
+  `helm template` (single, scale-out with a storage class, kind values;
+  the check rejects the default emptyDir render; retainOnUninstall maps to
+  whenDeleted). Fails rather than skips without helm when `CI` is set.
+- CI kubeconform also validates the kind-values render (StatefulSets).
+- README: "Surviving the pod, not just the container" under Durable
+  delivery; Kubernetes and Testing sections updated.
+
+Test status: 48 Go tests pass with `-race`; 29 configcheck (3 new);
+helm lint --strict clean with persistence on; kubeconform valid for the
+persistent render; the kind outage run is verified in CI only (kind cannot
+run pods in this sandbox).
+
+Next ideas: queue-size-based HPA or KEDA for the samplers; an alert on
+orphaned queue claims after a scale-down.

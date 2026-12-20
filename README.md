@@ -154,7 +154,9 @@ kubectl create namespace shop && kubectl -n shop apply -f deploy/k8s/otel-shop.y
 The chart deploys the services (readiness/liveness probes, PDBs,
 restricted security context, `k8s.pod.name` etc. from the downward API),
 an OTel Collector (on-disk export queues in a size-capped emptyDir,
-`collector.queueStorage.sizeLimit`), a `ServiceMonitor`, the SLO and alert rules as
+`collector.queueStorage.sizeLimit`, or on a PersistentVolumeClaim per pod
+with `collector.queueStorage.persistence.enabled`, see
+[Durable delivery](#durable-delivery)), a `ServiceMonitor`, the SLO and alert rules as
 `PrometheusRule`s, and the dashboards as ConfigMaps for the Grafana
 sidecar. It expects the prometheus-operator CRDs (kube-prometheus-stack)
 and Tempo/Loki from their upstream charts; disable the CRD objects with
@@ -182,8 +184,11 @@ that the `ServiceMonitor` targets of every collector pod are up, and that the Gr
 sidecar put the dashboards in the *OTel Stack* folder. The kind values run
 the [scale-out collector topology](#scaling-out-the-collector) (2 gateways,
 2 samplers), so the job also proves trace-ID routing over a headless
-Service with `scripts/scale-out-check.sh`. The whole job takes about 8
-minutes.
+Service with `scripts/scale-out-check.sh`. They also put the export
+queues on PersistentVolumeClaims, and `scripts/outage-check.sh` (with
+`PLATFORM=k8s`) scales Tempo and Loki to zero, **deletes every collector
+pod** and requires every checkout placed during the outage to arrive. The
+whole job takes about 10 minutes.
 
 The job paid for itself on its first two runs: the service pods could not
 start under `runAsNonRoot` because distroless's `nonroot` user is a name
@@ -365,7 +370,7 @@ retries without a deadline:
 ```yaml
 extensions:
   file_storage/queue:
-    directory: /var/lib/otelcol/queue     # a volume in compose, an emptyDir in the chart
+    directory: /var/lib/otelcol/queue     # a volume in compose, an emptyDir or a PVC in the chart
 exporters:
   otlp/tempo:                             # and otlphttp/loki, in the samplers and gateways too
     sending_queue: { enabled: true, storage: file_storage/queue, queue_size: 5000 }
@@ -399,9 +404,45 @@ data is dropped. The pipeline dashboard shows *Export queue fill* and
 What it does not cover: spans still inside the tail sampler's 10s
 `decision_wait` live in memory, and so do traces in flight from a gateway
 to a sampler (the `loadbalancing` exporter's queue), so a crash loses up
-to ~10 seconds of traces. On Kubernetes the emptyDir survives container
-restarts but not pod deletion; a StatefulSet with a PVC per collector
-would close that gap.
+to ~10 seconds of traces.
+
+### Surviving the pod, not just the container
+
+On Kubernetes the chart's default emptyDir survives a container restart
+(crash, OOM kill) but not the pod: a rollout, an eviction or a node drain
+replaces the pod and the backlog goes with it. With
+
+```bash
+helm upgrade --install shop charts/otel-shop -n shop \
+  --set collector.queueStorage.persistence.enabled=true \
+  --set collector.queueStorage.persistence.size=2Gi     # storageClassName: default class
+```
+
+each collector tier (the single collector, or the gateways and samplers)
+runs as a StatefulSet with a `volumeClaimTemplate` mounted at the queue
+path, so a replacement pod mounts its predecessor's claim and sends what
+it queued. The details that make that work:
+
+- **One claim per pod, `ReadWriteOnce`.** Two collectors must never share
+  a queue directory, which is why this is a StatefulSet and not a
+  Deployment with one shared claim.
+- **`fsGroup` = the collector's group, `fsGroupChangePolicy: OnRootMismatch`.**
+  A fresh block volume's root belongs to root and the collector runs as
+  UID 65532; the ownership is fixed once, not walked on every start.
+- **`persistentVolumeClaimRetentionPolicy.whenScaled: Retain`.** Scaling
+  samplers from 3 to 2 keeps `queue-...-sampler-2`, so scaling back up
+  resumes its backlog instead of deleting it. `whenDeleted` is `Delete`
+  unless `persistence.retainOnUninstall=true`.
+- **`podManagementPolicy: Parallel`.** Collectors do not depend on each
+  other, so they start and stop together instead of one by one.
+
+`tools/configcheck` renders the chart with `helm template` and checks all
+of that for the single and scale-out topologies and the kind values, and
+that the check rejects the default emptyDir render. The kind CI job proves
+it live: `outage-check.sh` deletes all four collector pods while Tempo and
+Loki are scaled to zero, waits for the replacements, and requires all 8
+checkouts to reach Tempo and Loki. With the emptyDir the same run loses
+them.
 
 ## Instrumentation overhead
 
@@ -491,18 +532,18 @@ On Kubernetes the chart ships the same file as a ConfigMap labelled
 | --- | --- | --- |
 | Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, an injected catalog panic is recovered, logged with the trace ID and leaves stock untouched, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
 | Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
-| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; exemplars come only from the post-sampling spanmetrics connector, SDK exemplars are off and dashboards read exemplars only from kept traces; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read; every backend exporter (single collector, gateway, merged sampler) queues on a `file_storage` extension and retries without a deadline, and the queue directory is a volume in both compose topologies (one per replica) and a size-capped emptyDir in the rendered chart | `tools/configcheck` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; exemplars come only from the post-sampling spanmetrics connector, SDK exemplars are off and dashboards read exemplars only from kept traces; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read; every backend exporter (single collector, gateway, merged sampler) queues on a `file_storage` extension and retries without a deadline, and the queue directory is a volume in both compose topologies (one per replica) and a size-capped emptyDir in the rendered chart; with persistence on (single, scale-out and the kind values, rendered by `helm template`) every collector is a StatefulSet with a `ReadWriteOnce` claim at the queue path, a matching `fsGroup` and claims kept on scale-down | `tools/configcheck` |
 | LogQL tests | every Loki rule and dashboard Loki query parses with Loki 3.6's parser; ruler rules are metric queries; stream selectors only use labels Loki indexes for OTLP; alerts have severity, `source="loki"` and a runbook anchor; the panic alert matches the message the server logs; dashboards only graph log series a recording rule produces | `tools/logqlcheck` |
 | promtool | 17 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet, a backend outage tickets only for the exporter that stopped sending | `deploy/prometheus/tests` |
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
 | Static checks | `promtool check`, `amtool check-config`, `loki -verify-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
-| Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards, then the scale-out checks against 2 gateways and 2 samplers behind a headless Service | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
+| Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards, then the scale-out checks against 2 gateways and 2 samplers behind a headless Service, then the outage test with every collector pod deleted mid-outage (queues on PVCs) | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
 | Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned, every datasource reaches its backend and the overview's Service variable lists the services; faults move the SLI; every exemplar's trace ID resolves in Tempo; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (35 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
-| Outage test | Tempo and Loki down, 8 force-sampled checkouts, every collector restarted mid-outage, backends back: all 8 traces (3 services each) reach Tempo and their logs reach Loki, and the backlog drains | `scripts/outage-check.sh`, run for both collector topologies |
+| Outage test | Tempo and Loki down, 8 force-sampled checkouts, every collector restarted mid-outage (on kind: every collector pod deleted and replaced), backends back: all 8 traces (3 services each) reach Tempo and their logs reach Loki, and the backlog drains | `scripts/outage-check.sh`, run for both compose topologies and on kind |
 
 ```bash
 go test -race ./...                                  # 48 tests (55 with subtests)
-(cd tools/configcheck && go test ./...)              # 26 tests
+(cd tools/configcheck && go test ./...)              # 29 tests (helm on PATH)
 (cd tools/logqlcheck && go test ./...)               # 3 tests
 docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
   prom/prometheus:v3.5.0 test rules slo_test.yml alerts_test.yml

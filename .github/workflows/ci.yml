@@ -97,7 +97,7 @@ jobs:
           run validate --config=/c/config.yaml --config=/c/sampler.yaml
       - name: helm lint
         run: helm lint --strict charts/otel-shop
-      - name: kubeconform (rendered manifests, default and minimal values)
+      - name: kubeconform (rendered manifests: default, minimal, scale-out, persistent queues)
         run: |
           CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           kubeconform -strict -summary -kubernetes-version 1.33.0 \
@@ -106,6 +106,10 @@ jobs:
               --set collector.serviceMonitor.enabled=false,prometheusRule.enabled=false,grafanaDashboards.enabled=false,loadgen.enabled=false \
             | kubeconform -strict -summary -kubernetes-version 1.33.0 -schema-location default -
           helm template t charts/otel-shop --set collector.scaleOut.enabled=true \
+            | kubeconform -strict -summary -kubernetes-version 1.33.0 \
+                -schema-location default -schema-location "$CRDS" -
+          helm template t charts/otel-shop -f deploy/kind/otel-shop.yaml \
+              --set collector.queueStorage.persistence.storageClassName=standard \
             | kubeconform -strict -summary -kubernetes-version 1.33.0 \
                 -schema-location default -schema-location "$CRDS" -
 

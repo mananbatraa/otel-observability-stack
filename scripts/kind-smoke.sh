@@ -77,3 +77,10 @@ if [[ "$(helm get values otel-shop -n shop -a -o json | python3 -c 'import json,
     python3 -c 'import json,sys; s=json.load(sys.stdin)["collector"]["scaleOut"]; print(s["gateways"], s["samplers"])')
   GATEWAYS=$gateways SAMPLERS=$samplers TIMEOUT=${TIMEOUT:-300} ./scripts/scale-out-check.sh
 fi
+
+# deploy/kind/otel-shop.yaml puts the export queues on PersistentVolumeClaims:
+# take Tempo and Loki down, delete every collector pod, and require every
+# checkout placed meanwhile to arrive once the backends are back.
+if [[ "$(helm get values otel-shop -n shop -a -o json | python3 -c 'import json,sys; print(json.load(sys.stdin)["collector"]["queueStorage"]["persistence"]["enabled"])')" == True ]]; then
+  PLATFORM=k8s TIMEOUT=${TIMEOUT:-300} ./scripts/outage-check.sh
+fi

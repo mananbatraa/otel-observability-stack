@@ -14,3 +14,10 @@ collector:
     enabled: true
     gateways: 2
     samplers: 2
+  # Queues on PersistentVolumeClaims (kind's default local-path
+  # StorageClass): scripts/outage-check.sh deletes every collector pod while
+  # Tempo and Loki are down, and the replacement pods must send the backlog.
+  queueStorage:
+    persistence:
+      enabled: true
+      size: 1Gi

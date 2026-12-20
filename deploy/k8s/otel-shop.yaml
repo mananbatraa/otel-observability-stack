@@ -3506,8 +3506,9 @@ spec:
         - name: config
           configMap:
             name: otel-shop-collector
-        # An emptyDir outlives container restarts (crash, OOM kill, config
-        # rollout of the container only) but not the pod.
+        # An emptyDir outlives container restarts (crash, OOM kill) but not
+        # the pod: a rollout, eviction or drain drops the backlog. Turn on
+        # collector.queueStorage.persistence to keep it.
         - name: queue
           emptyDir:
             sizeLimit: 1Gi

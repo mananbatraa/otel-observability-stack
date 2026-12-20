@@ -97,7 +97,7 @@ jobs:
           run validate --config=/c/config.yaml --config=/c/sampler.yaml
       - name: helm lint
         run: helm lint --strict charts/otel-shop
-      - name: kubeconform (rendered manifests: default, minimal, scale-out, persistent queues)
+      - name: kubeconform (rendered manifests - default, minimal, scale-out, persistent queues)
         run: |
           CRDS='https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
           kubeconform -strict -summary -kubernetes-version 1.33.0 \

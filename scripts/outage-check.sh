@@ -66,7 +66,15 @@ case "$PLATFORM" in
       kubectl -n "$BACKEND_NS" scale statefulset tempo loki --replicas=0 >/dev/null
       kubectl -n "$BACKEND_NS" wait --for=delete pod/tempo-0 pod/loki-0 --timeout=180s >/dev/null 2>&1 || true
     }
-    backends_up() { kubectl -n "$BACKEND_NS" scale statefulset tempo loki --replicas=1 >/dev/null; }
+    backends_up() {
+      kubectl -n "$BACKEND_NS" scale statefulset tempo loki --replicas=1 >/dev/null
+      kubectl -n "$BACKEND_NS" rollout status statefulset/tempo --timeout=180s >/dev/null
+      kubectl -n "$BACKEND_NS" rollout status statefulset/loki --timeout=180s >/dev/null
+      # A `kubectl port-forward` whose pod was deleted keeps running but
+      # refuses every connection. Stop the ones to the backends;
+      # kind-smoke.sh's forward loop starts them again on the new pods.
+      pkill -f "port-forward svc/(tempo|loki) " 2>/dev/null || true
+    }
     # Delete the pods: a container restart keeps even an emptyDir, a new
     # pod keeps only what is on a PersistentVolumeClaim.
     collectors_restart() {

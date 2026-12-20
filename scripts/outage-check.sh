@@ -70,10 +70,17 @@ case "$PLATFORM" in
       kubectl -n "$BACKEND_NS" scale statefulset tempo loki --replicas=1 >/dev/null
       kubectl -n "$BACKEND_NS" rollout status statefulset/tempo --timeout=180s >/dev/null
       kubectl -n "$BACKEND_NS" rollout status statefulset/loki --timeout=180s >/dev/null
-      # A `kubectl port-forward` whose pod was deleted keeps running but
-      # refuses every connection. Stop the ones to the backends;
-      # kind-smoke.sh's forward loop starts them again on the new pods.
-      pkill -f "port-forward svc/(tempo|loki) " 2>/dev/null || true
+    }
+    # The caller's port-forwards to Tempo and Loki went with their pods
+    # (a forward to a deleted pod stays up but refuses connections), so
+    # query the new pods through forwards of our own.
+    reforward() {
+      kubectl -n "$BACKEND_NS" port-forward svc/tempo 13200:3200 >/dev/null 2>&1 &
+      forwards+=($!)
+      kubectl -n "$BACKEND_NS" port-forward svc/loki 13100:3100 >/dev/null 2>&1 &
+      forwards+=($!)
+      TEMPO=http://localhost:13200
+      LOKI=http://localhost:13100
     }
     # Delete the pods: a container restart keeps even an emptyDir, a new
     # pod keeps only what is on a PersistentVolumeClaim.
@@ -93,7 +100,12 @@ case "$PLATFORM" in
   *) fail "PLATFORM must be compose or k8s, not $PLATFORM" ;;
 esac
 # Never leave the stack without its backends, whatever happens below.
-trap 'backends_up 2>/dev/null || true' EXIT
+on_exit() {
+  backends_up 2>/dev/null || true
+  [[ ${#forwards[@]} -eq 0 ]] || kill "${forwards[@]}" 2>/dev/null || true
+}
+forwards=()
+trap on_exit EXIT
 
 retry "storefront is ready" curl -fsS "$STOREFRONT/readyz"
 retry "tempo is ready" curl -fsS "$TEMPO/ready"
@@ -131,6 +143,7 @@ sleep 15   # the restarted collectors reload their queues and keep retrying
 
 backends_up
 pass "started tempo and loki"
+[[ "$PLATFORM" != k8s ]] || reforward
 retry "tempo is ready again" curl -fsS "$TEMPO/ready"
 retry "loki is ready again" curl -fsS "$LOKI/ready"
 

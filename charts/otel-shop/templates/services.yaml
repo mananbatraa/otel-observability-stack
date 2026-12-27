@@ -43,7 +43,7 @@ spec:
             # Keep serving while the endpoint is removed from Services.
             - name: SHUTDOWN_DRAIN_DELAY
               value: "5s"
-            {{- if ne $name "catalog" }}
+            {{- if or (eq $name "storefront") (eq $name "orders") }}
             - name: CATALOG_URL
               value: {{ include "otel-shop.serviceURL" (dict "root" $root "component" "catalog") | quote }}
             {{- end }}
@@ -55,6 +55,10 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
+          {{- with $svc.envFromSecret }}
+          envFrom:
+            - secretRef: { name: {{ . | quote }} }
+          {{- end }}
           readinessProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 5

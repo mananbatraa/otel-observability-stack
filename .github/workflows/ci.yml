@@ -118,7 +118,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        service: [storefront, orders, catalog, loadgen]
+        service: [storefront, orders, catalog, loadgen, deadman]
     steps:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
@@ -148,7 +148,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Start the stack
-        run: docker compose up -d --build storefront orders catalog otel-collector tempo loki prometheus alertmanager grafana
+        run: docker compose up -d --build storefront orders catalog deadman otel-collector tempo loki prometheus alertmanager grafana
       - name: Start load
         run: docker compose up -d loadgen
       - name: Smoke test
@@ -158,6 +158,9 @@ jobs:
         run: ./scripts/scale-out-check.sh
       - name: Outage test (backends down, collectors restarted, nothing lost)
         run: ./scripts/outage-check.sh
+      - name: Dead man's switch test (alerting pipeline killed, and noticed)
+        if: matrix.topology == 'single'   # the collector plays no part in it
+        run: ./scripts/deadman-check.sh
       - name: Logs on failure
         if: failure()
         run: docker compose ps && docker compose logs --tail=200

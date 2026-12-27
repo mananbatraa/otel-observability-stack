@@ -46,6 +46,18 @@ services:
     build: { context: ., args: { SERVICE: catalog } }
     ports: ["8082:8082"]
 
+  # Notifies when the alerting pipeline itself stops: Prometheus and
+  # Alertmanager must keep delivering the Watchdog alert to it.
+  deadman:
+    <<: *service
+    image: otel-stack/deadman:dev
+    build: { context: ., args: { SERVICE: deadman } }
+    environment:
+      <<: *service-env
+      DEADMAN_TIMEOUT: ${DEADMAN_TIMEOUT:-3m}
+      DEADMAN_NOTIFY_URL: ${DEADMAN_NOTIFY_URL:-}
+    ports: ["8083:8083"]
+
   loadgen:
     <<: *service
     image: otel-stack/loadgen:dev

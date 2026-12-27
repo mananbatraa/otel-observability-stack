@@ -44,6 +44,21 @@ services:
     resources:
       requests: { cpu: 50m, memory: 32Mi }
       limits: { memory: 128Mi }
+  # Dead man's switch: notifies when the Watchdog alert stops arriving.
+  # Alertmanager needs a route for it, see deploy/kind/kube-prometheus-stack.yaml.
+  # It cannot report the loss of the cluster it runs in.
+  deadman:
+    enabled: true
+    replicas: 1          # heartbeats reach one replica, so more would page falsely
+    port: 8083
+    env:
+      DEADMAN_TIMEOUT: 3m
+    # Secret whose keys become environment variables. Put
+    # DEADMAN_NOTIFY_URL there: webhook URLs usually embed a token.
+    envFromSecret: ""
+    resources:
+      requests: { cpu: 10m, memory: 16Mi }
+      limits: { memory: 64Mi }
 
 loadgen:
   enabled: true

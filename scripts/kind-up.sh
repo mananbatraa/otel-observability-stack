@@ -28,14 +28,14 @@ fi
 kubectl config use-context "kind-$CLUSTER" >/dev/null
 
 if [[ "${SKIP_BUILD:-}" != 1 ]]; then
-  for svc in storefront orders catalog loadgen; do
+  for svc in storefront orders catalog loadgen deadman; do
     step "building $svc"
     docker build -q --build-arg SERVICE="$svc" -t "$PREFIX/$svc:$TAG" .
   done
 fi
 step "loading images into kind"
 kind load docker-image --name "$CLUSTER" \
-  "$PREFIX/storefront:$TAG" "$PREFIX/orders:$TAG" "$PREFIX/catalog:$TAG" "$PREFIX/loadgen:$TAG"
+  "$PREFIX/storefront:$TAG" "$PREFIX/orders:$TAG" "$PREFIX/catalog:$TAG" "$PREFIX/loadgen:$TAG" "$PREFIX/deadman:$TAG"
 
 kubectl create namespace observability --dry-run=client -o yaml | kubectl apply -f -
 

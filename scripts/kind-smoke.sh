@@ -22,6 +22,7 @@ forward() {
 forward shop otel-shop-storefront 8080:8080
 forward shop otel-shop-orders 8081:8081
 forward shop otel-shop-catalog 8082:8082
+forward shop otel-shop-deadman 8083:8083
 forward observability tempo 3200:3200
 forward observability loki 3100:3100
 forward observability kps-prometheus 9090:9090

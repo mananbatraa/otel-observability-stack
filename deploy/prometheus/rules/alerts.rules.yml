@@ -2,6 +2,24 @@
 # alerts in slo.rules.yml. Every alert carries severity (page|ticket) and a
 # runbook link.
 groups:
+  # Always firing. Alertmanager relays it to the deadman service, which
+  # notifies someone when it stops arriving: the one failure no other alert
+  # can report is the alerting pipeline's own.
+  - name: watchdog
+    rules:
+      - alert: Watchdog
+        # time() rather than 1, so the annotation says when Prometheus last
+        # evaluated this. Alertmanager keeps relaying an alert for ~4 minutes
+        # after Prometheus dies; deadman reads the annotation to see through that.
+        expr: vector(time())
+        labels:
+          severity: none
+        annotations:
+          summary: "The alerting pipeline works (this alert always fires)"
+          description: "Delivered to the deadman service, which notifies when it stops."
+          evaluated_at: '{{ $value | printf "%.0f" }}'
+          runbook_url: docs/runbooks.md#watchdog
+
   - name: shop-services
     rules:
       - alert: ShopServiceTelemetryMissing

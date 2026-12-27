@@ -33,6 +33,26 @@ prometheus:
       requests: { cpu: 100m, memory: 256Mi }
 
 alertmanager:
+  # Relay the Watchdog alert to the shop's dead man's switch, as
+  # deploy/alertmanager/alertmanager.yml does for compose. Nothing else is
+  # delivered anywhere on the demo cluster.
+  config:
+    route:
+      receiver: "null"
+      group_by: [alertname, slo, service_name]
+      routes:
+        - matchers: [alertname="Watchdog"]
+          receiver: deadman
+          group_by: [alertname]
+          group_wait: 0s
+          group_interval: 30s
+          repeat_interval: 25s
+    receivers:
+      - name: "null"
+      - name: deadman
+        webhook_configs:
+          - url: http://otel-shop-deadman.shop:8083/heartbeat
+            send_resolved: false
   alertmanagerSpec:
     resources:
       requests: { cpu: 10m, memory: 32Mi }

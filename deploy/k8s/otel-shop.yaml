@@ -3384,6 +3384,27 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
+  name: otel-shop-deadman
+  labels:
+    helm.sh/chart: otel-shop-0.1.0
+    app.kubernetes.io/part-of: otel-shop
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/name: deadman
+    app.kubernetes.io/instance: otel-shop
+spec:
+  selector:
+    app.kubernetes.io/name: deadman
+    app.kubernetes.io/instance: otel-shop
+  ports:
+    - name: http
+      port: 8083
+      targetPort: http
+---
+# Source: otel-shop/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
   name: otel-shop-orders
   labels:
     helm.sh/chart: otel-shop-0.1.0
@@ -3699,6 +3720,103 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
+  name: otel-shop-deadman
+  labels:
+    helm.sh/chart: otel-shop-0.1.0
+    app.kubernetes.io/part-of: otel-shop
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/name: deadman
+    app.kubernetes.io/instance: otel-shop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: deadman
+      app.kubernetes.io/instance: otel-shop
+  template:
+    metadata:
+      labels:
+        helm.sh/chart: otel-shop-0.1.0
+        app.kubernetes.io/part-of: otel-shop
+        app.kubernetes.io/managed-by: Helm
+        app.kubernetes.io/version: "0.1.0"
+        app.kubernetes.io/name: deadman
+        app.kubernetes.io/instance: otel-shop
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: deadman
+          image: "ghcr.io/mananbatraa/otel-observability-stack/deadman:0.1.0"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8083
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: "deadman"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-shop-collector:4317"
+            - name: OTEL_EXPORTER_OTLP_INSECURE
+              value: "true"
+            - name: K8S_POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+            - name: K8S_NAMESPACE
+              valueFrom: { fieldRef: { fieldPath: metadata.namespace } }
+            - name: K8S_NODE_NAME
+              valueFrom: { fieldRef: { fieldPath: spec.nodeName } }
+            - name: OTEL_RESOURCE_ATTRIBUTES
+              value: "k8s.pod.name=$(K8S_POD_NAME),k8s.namespace.name=$(K8S_NAMESPACE),k8s.node.name=$(K8S_NODE_NAME),service.instance.id=$(K8S_POD_NAME)"
+            - name: DEPLOYMENT_ENVIRONMENT
+              value: "kubernetes"
+            - name: SERVICE_VERSION
+              value: "0.1.0"
+            - name: TRACE_SAMPLE_RATIO
+              value: "1"
+            - name: METRIC_EXPORT_INTERVAL
+              value: "10s"
+            - name: OTEL_METRICS_EXEMPLAR_FILTER
+              value: always_off
+            - name: LOG_LEVEL
+              value: "info"
+            - name: ADDR
+              value: ":8083"
+            # Keep serving while the endpoint is removed from Services.
+            - name: SHUTDOWN_DRAIN_DELAY
+              value: "5s"
+            - name: DEADMAN_TIMEOUT
+              value: "3m"
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            failureThreshold: 3
+          resources:
+            limits:
+              memory: 64Mi
+            requests:
+              cpu: 10m
+              memory: 16Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+---
+# Source: otel-shop/templates/services.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
   name: otel-shop-orders
   labels:
     helm.sh/chart: otel-shop-0.1.0
@@ -3906,6 +4024,17 @@ metadata:
     app.kubernetes.io/instance: otel-shop
 spec:
   groups:
+    - name: watchdog
+      rules:
+      - alert: Watchdog
+        annotations:
+          description: Delivered to the deadman service, which notifies when it stops.
+          evaluated_at: '{{ $value | printf "%.0f" }}'
+          runbook_url: docs/runbooks.md#watchdog
+          summary: The alerting pipeline works (this alert always fires)
+        expr: vector(time())
+        labels:
+          severity: none
     - name: shop-services
       rules:
       - alert: ShopServiceTelemetryMissing

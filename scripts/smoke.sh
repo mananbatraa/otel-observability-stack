@@ -15,6 +15,7 @@ LOKI=${LOKI:-http://localhost:3100}
 PROM=${PROM:-http://localhost:9090}
 GRAFANA=${GRAFANA:-http://localhost:3000}
 ALERTMANAGER=${ALERTMANAGER:-http://localhost:9093}
+DEADMAN=${DEADMAN:-http://localhost:8083}
 TIMEOUT=${TIMEOUT:-180}
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -129,9 +130,12 @@ retry "overview dashboard's Service variable lists storefront, orders and catalo
 # ShopServiceTelemetryMissing compares this per-service count with 10m ago.
 every_service_reports() {
   curl -fsS -G "$PROM/api/v1/query" --data-urlencode 'query=count by (service_name) (go_memory_used_bytes{service_namespace="shop"})' |
-    json '{"storefront","orders","catalog","loadgen"} <= {r["metric"]["service_name"] for r in d["data"]["result"]} or sys.exit(1)'
+    json '{"storefront","orders","catalog","loadgen","deadman"} <= {r["metric"]["service_name"] for r in d["data"]["result"]} or sys.exit(1)'
 }
 retry "every service is visible to ShopServiceTelemetryMissing" every_service_reports
+# Prometheus evaluates Watchdog, Alertmanager relays it, deadman hears it.
+watchdog_heard() { curl -fsS "$DEADMAN/status" | json 'd if d["state"] == "healthy" else sys.exit(str(d))'; }
+retry "dead man's switch receives Watchdog heartbeats" watchdog_heard
 
 # Grafana can reach every backend through its datasources (not just that
 # they are provisioned): the built-in health check where the plugin has

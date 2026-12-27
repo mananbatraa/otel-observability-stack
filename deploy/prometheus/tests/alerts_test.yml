@@ -258,3 +258,27 @@ tests:
               summary: "Collector gateway gw-a:8888 has no sampler backends"
               description: "The loadbalancing exporter resolved no sampler endpoints; every trace this gateway receives is being dropped."
               runbook_url: docs/runbooks.md#otel-collector-load-balancer-no-backends
+
+  - name: the watchdog always fires and carries its evaluation time
+    interval: 1m
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+            exp_annotations:
+              summary: "The alerting pipeline works (this alert always fires)"
+              description: "Delivered to the deadman service, which notifies when it stops."
+              evaluated_at: "0"
+              runbook_url: docs/runbooks.md#watchdog
+      - eval_time: 1h
+        alertname: Watchdog
+        exp_alerts:
+          - exp_labels:
+              severity: none
+            exp_annotations:
+              summary: "The alerting pipeline works (this alert always fires)"
+              description: "Delivered to the deadman service, which notifies when it stops."
+              evaluated_at: "3600"
+              runbook_url: docs/runbooks.md#watchdog

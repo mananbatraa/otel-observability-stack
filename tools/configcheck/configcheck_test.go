@@ -156,7 +156,12 @@ func TestAlertRulesParseAndUseKnownMetrics(t *testing.T) {
 					continue
 				}
 				sev := r.Labels["severity"]
-				if sev != "page" && sev != "ticket" {
+				// Watchdog always fires and must never look actionable.
+				if r.Alert == "Watchdog" {
+					if sev != "none" {
+						t.Errorf("%s: severity %q, want none", where, sev)
+					}
+				} else if sev != "page" && sev != "ticket" {
 					t.Errorf("%s: severity %q, want page or ticket", where, sev)
 				}
 				if !strings.HasPrefix(r.Annotations["runbook_url"], "docs/runbooks.md#") {

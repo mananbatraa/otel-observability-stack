@@ -100,7 +100,7 @@ func TestReadmeListsEveryAlert(t *testing.T) {
 
 // envReads matches the ways the Go code reads its environment: the config
 // loader's typed readers, config.String and the load generator's helpers.
-var envReads = regexp.MustCompile(`(?:r\.(?:str|float|duration|level|int)|config\.String\(nil,|env(?:Float|Duration))\(?\s*"([A-Z][A-Z0-9_]+)"`)
+var envReads = regexp.MustCompile(`(?:r\.(?:str|float|duration|level|int)|config\.(?:String|Duration)\(nil,|env(?:Float|Duration))\(?\s*"([A-Z][A-Z0-9_]+)"`)
 
 // collectorEnv matches ${env:NAME} and ${env:NAME:-default} in collector configs.
 var collectorEnv = regexp.MustCompile(`\$\{env:([A-Z][A-Z0-9_]+)`)
@@ -151,7 +151,7 @@ func TestReadmeDocumentsEveryEnvVar(t *testing.T) {
 	}
 	// Sanity: the scan must find the variables we know exist, or the
 	// patterns have silently stopped matching.
-	for _, must := range []string{"TELEMETRY_EXPORTER", "SHUTDOWN_DRAIN_DELAY", "RPS", "TAIL_SAMPLING_PERCENT"} {
+	for _, must := range []string{"TELEMETRY_EXPORTER", "SHUTDOWN_DRAIN_DELAY", "RPS", "TAIL_SAMPLING_PERCENT", "DEADMAN_TIMEOUT"} {
 		if _, ok := read[must]; !ok {
 			t.Fatalf("scan did not find %s; update envReads/collectorEnv", must)
 		}

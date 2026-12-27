@@ -44,6 +44,25 @@ the monthly budget in 1 hour) or 6x (5% in 6 hours). `SLOBurnRateWarning`
 3. Open a slow exemplar trace: the widest span is the bottleneck.
    Injected latency shows up as a `fault.latency` span event.
 
+## watchdog
+
+`Watchdog` (severity `none`) always fires and needs no action. It is the
+heartbeat for the dead man's switch, so what matters is its absence.
+
+If the **deadman** service notified you ("Alerting is down"), assume no other
+alert will arrive until this is fixed, and watch the dashboards meanwhile.
+
+1. `curl localhost:8083/status`: `reason` names the broken hop, and
+   `last_evaluation` and `last_heartbeat` say when each side last worked.
+2. *Prometheus has stopped evaluating rules or cannot reach Alertmanager*:
+   check that Prometheus is up, that `/alerts` lists Watchdog as firing, and
+   `prometheus_notifications_errors_total`.
+3. *Heartbeats stopped arriving*: check that Alertmanager is up and its log
+   for `Notify for alerts failed` with `receiver=deadman`. If Prometheus has
+   also been down for more than about 4 minutes, start with step 2.
+4. *No heartbeat has arrived since startup*: Alertmanager has no route for
+   `alertname="Watchdog"`, or its webhook URL is wrong.
+
 ## service-telemetry-missing
 
 `ShopServiceTelemetryMissing` (page): a service reported metrics 10 minutes

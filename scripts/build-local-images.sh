@@ -15,7 +15,7 @@ USER 65532:65532
 ENTRYPOINT ["/app"]
 DOCKERFILE
 
-for svc in storefront orders catalog loadgen; do
+for svc in storefront orders catalog loadgen deadman; do
   CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$ctx/app" "./cmd/$svc"
   docker build -q -t "otel-stack/$svc:dev" "$ctx" >/dev/null
   echo "built otel-stack/$svc:dev"

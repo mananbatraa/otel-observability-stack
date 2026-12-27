@@ -90,6 +90,17 @@ func String(env Env, key, def string) string {
 	return reader{env: env}.str(key, def)
 }
 
+// Duration reads a non-negative duration setting with a default, for
+// service-specific keys.
+func Duration(env Env, key string, def time.Duration) (time.Duration, error) {
+	if env == nil {
+		env = os.LookupEnv
+	}
+	r := reader{env: env}
+	d := r.duration(key, def)
+	return d, r.err
+}
+
 type reader struct {
 	env Env
 	err error

@@ -75,3 +75,17 @@ func TestString(t *testing.T) {
 		t.Fatal("String lookup wrong")
 	}
 }
+
+func TestDuration(t *testing.T) {
+	e := env(map[string]string{"SET": " 90s ", "BLANK": " ", "BAD": "soon", "NEGATIVE": "-1s"})
+	for key, want := range map[string]time.Duration{"SET": 90 * time.Second, "BLANK": time.Minute, "MISSING": time.Minute} {
+		if got, err := Duration(e, key, time.Minute); err != nil || got != want {
+			t.Errorf("Duration(%s) = %v, %v; want %v", key, got, err, want)
+		}
+	}
+	for _, key := range []string{"BAD", "NEGATIVE"} {
+		if _, err := Duration(e, key, time.Minute); err == nil || !strings.Contains(err.Error(), key) {
+			t.Errorf("Duration(%s) error = %v, want one naming the variable", key, err)
+		}
+	}
+}

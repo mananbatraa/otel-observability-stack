@@ -47,6 +47,11 @@ the Helm chart.
   error-log burst tickets, a recovered handler panic pages, both through
   the same Alertmanager. A LogQL recording rule turns log volume by
   severity into a Prometheus series via remote write.
+- **An alert for when alerting is down.** An always-firing Watchdog alert
+  flows through Prometheus and Alertmanager into a small dead man's
+  switch, which notifies on its own when the heartbeat stops. CI kills
+  each half of the pipeline and requires it to be noticed (see
+  [Dead man's switch](#dead-mans-switch)).
 - **Failure on demand.** `PUT /admin/faults` injects errors, latency or
   panics into any service so you can watch the burn-rate and log alerts fire.
 - **Everything is tested.** Go tests assert on the spans, metrics and logs
@@ -81,6 +86,8 @@ flowchart LR
   COL -->|":8889 metrics + exemplars"| PROM[Prometheus]
   PROM -->|SLO + symptom alerts| AM[Alertmanager]
   LOKI -->|"ruler: LogQL alerts"| AM
+  AM -->|Watchdog heartbeat| DM[deadman]
+  DM -.->|when heartbeats stop| HOOK[your webhook]
   LOKI -.->|"ruler: recording rules (remote write)"| PROM
   TEMPO & LOKI & PROM & AM --> G[Grafana]
 ```
@@ -91,6 +98,7 @@ flowchart LR
 | `orders` | Reserve stock, charge payment, release stock if payment is declined | `orders.place` and `payment.charge` spans, `shop.orders{outcome}`, `shop.order.value`, structured logs |
 | `catalog` | Products and all-or-nothing stock reservations | `catalog.reserve` span, `shop.catalog.stock` gauge, `shop.catalog.reservations{result}` |
 | `loadgen` | Open-loop traffic at a fixed arrival rate (browse/checkout mix) | starts every trace, so traces show the client view |
+| `deadman` | Dead man's switch for Prometheus and Alertmanager: `POST /heartbeat`, `GET /status` | logs `alerting pipeline is silent`; notifies `DEADMAN_NOTIFY_URL` directly |
 
 Shared code lives in `internal/`: `telemetry` (providers, resource,
 propagators, log fan-out, histogram views), `httpserver` (route-named
@@ -110,6 +118,7 @@ docker compose up -d --build
 | http://localhost:8080/api/products | Storefront |
 | http://localhost:9090/alerts | Prometheus alerts |
 | http://localhost:9093 | Alertmanager |
+| http://localhost:8083/status | Dead man's switch: is alerting itself working? |
 
 Make it break and watch the SLO burn:
 
@@ -220,6 +229,9 @@ All services read the same environment variables:
 | `CATALOG_URL`, `ORDERS_URL` | localhost | Downstream services |
 | `PAYMENT_DECLINE_RATE` | `0.03` | orders: simulated gateway decline rate |
 | `RESTOCK_INTERVAL` | `30s` | catalog: how often stock is topped back up to its initial level |
+| `DEADMAN_TIMEOUT` | `3m` | deadman: how old the newest Watchdog evaluation may get |
+| `DEADMAN_NOTIFY_URL` | | deadman: webhook to POST to (Slack-compatible JSON); empty only logs. Helm: put it in a Secret named by `services.deadman.envFromSecret` |
+| `DEADMAN_REPEAT_INTERVAL` | `1h` | deadman: how often a lasting silence is notified again |
 
 The load generator takes flags, each with an environment fallback:
 
@@ -479,6 +491,7 @@ go test ./internal/e2e -run '^$' -bench InstrumentationOverhead -benchmem -count
 | --- | --- | --- |
 | `SLOBurnRateCritical` | page | burn > 14.4x over 1h and 5m, or > 6x over 6h and 30m |
 | `SLOBurnRateWarning` | ticket | burn > 3x over 1d and 2h, or > 1x over 3d and 6h |
+| `Watchdog` | none | always fires; the heartbeat for the [dead man's switch](#dead-mans-switch) |
 | `ShopServiceTelemetryMissing` | page | a service that reported 10 min ago has gone silent |
 | `PaymentDeclineRateHigh` | ticket | > 15% of orders declined for 10 min |
 | `CatalogStockLow` | ticket | a product under 10 units for 5 min |
@@ -526,20 +539,66 @@ from both rulers for the selected service:
 On Kubernetes the chart ships the same file as a ConfigMap labelled
 `loki_rule` for the Loki chart's rules sidecar (`lokiRules.*` values).
 
+### Dead man's switch
+
+Every alert above depends on Prometheus evaluating it and Alertmanager
+delivering it. If either dies, nothing fires, and that looks exactly like a
+healthy system. So the `Watchdog` alert always fires, Alertmanager relays it
+to the `deadman` service every 30 s, and `deadman` notifies its own webhook
+when the heartbeats stop.
+
+The obvious version, a timer reset by each webhook, is slow to notice a dead
+Prometheus. Prometheus gives each alert an expiry 4 minutes ahead, so
+Alertmanager keeps relaying the last Watchdog for that long after Prometheus
+has died, and the timer only starts then. Here the rule is `vector(time())`
+and puts its value in an `evaluated_at` annotation, and the switch goes by
+the age of that evaluation. It also tells the two failures apart:
+
+| Stopped | Noticed after | Reason given | With a plain webhook timer |
+| --- | --- | --- | --- |
+| Prometheus | 112 s | Prometheus has stopped evaluating | up to 7 min (4 min expiry + 3 min timeout) |
+| Alertmanager | 180 s | heartbeats stopped arriving | 3 min |
+
+Prometheus resends a firing alert once a minute, so the newest evaluation is
+already up to about 70 s old when Prometheus stops; that is why the first
+number is below the 3-minute timeout.
+
+`scripts/deadman-check.sh` produces the measured column: it stops each service on
+the running stack, requires the switch to notice within the timeout and to
+give the right reason, and requires it to recover. CI runs it on every push.
+
+- A failed notification is retried until it is delivered, a lasting silence
+  is repeated every hour, and recovery sends a `resolved` message.
+- The webhook URL is never logged or traced, since it usually holds a token.
+- `deadman` reports telemetry like the other services, so
+  `ShopServiceTelemetryMissing` pages if the switch itself goes away.
+- It counts from startup, so a route that was never configured is noticed too.
+
+It cannot report the loss of the machine or cluster it runs on. In
+production run it somewhere else, or point the Watchdog route at a hosted
+heartbeat service as well.
+
+On Kubernetes the chart deploys `deadman`, but the Alertmanager route
+belongs to kube-prometheus-stack: copy the `alertmanager.config` block from
+`deploy/kind/kube-prometheus-stack.yaml`, or set
+`services.deadman.enabled=false`. Without the route the switch reports, correctly,
+that no heartbeat arrives.
+
 ## Testing
 
 | Suite | What it proves | Where |
 | --- | --- | --- |
 | Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, an injected catalog panic is recovered, logged with the trace ID and leaves stock untouched, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
-| Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles) | `internal/*` |
-| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; exemplars come only from the post-sampling spanmetrics connector, SDK exemplars are off and dashboards read exemplars only from kept traces; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read; every backend exporter (single collector, gateway, merged sampler) queues on a `file_storage` extension and retries without a deadline, and the queue directory is a volume in both compose topologies (one per replica) and a size-capped emptyDir in the rendered chart; with persistence on (single, scale-out and the kind values, rendered by `helm template`) every collector is a StatefulSet with a `ReadWriteOnce` claim at the queue path, a matching `fsGroup` and claims kept on scale-down | `tools/configcheck` |
+| Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles), dead man's switch on a fake clock (6 h of steady heartbeats stay quiet, stale evaluations do not count, repeat, resolve, retry without leaking the webhook URL) | `internal/*` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; exemplars come only from the post-sampling spanmetrics connector, SDK exemplars are off and dashboards read exemplars only from kept traces; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read; every backend exporter (single collector, gateway, merged sampler) queues on a `file_storage` extension and retries without a deadline, and the queue directory is a volume in both compose topologies (one per replica) and a size-capped emptyDir in the rendered chart; with persistence on (single, scale-out and the kind values, rendered by `helm template`) every collector is a StatefulSet with a `ReadWriteOnce` claim at the queue path, a matching `fsGroup` and claims kept on scale-down; the Watchdog rule, its Alertmanager route (compose and kind) and the `deadman` service agree on names, address and timing | `tools/configcheck` |
 | LogQL tests | every Loki rule and dashboard Loki query parses with Loki 3.6's parser; ruler rules are metric queries; stream selectors only use labels Loki indexes for OTLP; alerts have severity, `source="loki"` and a runbook anchor; the panic alert matches the message the server logs; dashboards only graph log series a recording rule produces | `tools/logqlcheck` |
-| promtool | 17 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet, a backend outage tickets only for the exporter that stopped sending | `deploy/prometheus/tests` |
+| promtool | 18 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet, a backend outage tickets only for the exporter that stopped sending, the watchdog always fires with its evaluation time | `deploy/prometheus/tests` |
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
 | Static checks | `promtool check`, `amtool check-config`, `loki -verify-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
 | Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards, then the scale-out checks against 2 gateways and 2 samplers behind a headless Service, then the outage test with every collector pod deleted mid-outage (queues on PVCs) | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
-| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned, every datasource reaches its backend and the overview's Service variable lists the services; faults move the SLI; every exemplar's trace ID resolves in Tempo; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (35 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
+| Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned, every datasource reaches its backend and the overview's Service variable lists the services; faults move the SLI; every exemplar's trace ID resolves in Tempo; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (36 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
 | Outage test | Tempo and Loki down, 8 force-sampled checkouts, every collector restarted mid-outage (on kind: every collector pod deleted and replaced), backends back: all 8 traces (3 services each) reach Tempo and their logs reach Loki, and the backlog drains | `scripts/outage-check.sh`, run for both compose topologies and on kind |
+| Dead man's switch test | Prometheus stopped, then Alertmanager stopped: each is noticed within the timeout with the right reason, and the switch recovers | `scripts/deadman-check.sh` (compose) |
 
 ```bash
 go test -race ./...                                  # 48 tests (55 with subtests)
@@ -598,14 +657,14 @@ docker run --rm --entrypoint promtool -v $PWD/deploy/prometheus:/p -w /p/tests \
 ## Repository layout
 
 ```
-cmd/                 storefront, orders, catalog, loadgen
-internal/            services, telemetry, httpserver, faults, config, e2e tests
+cmd/                 storefront, orders, catalog, loadgen, deadman
+internal/            services, telemetry, httpserver, faults, config, deadman, e2e tests
 deploy/              collector (single, gateway, sampler), prometheus (rules + tests), alertmanager,
                      tempo, loki (+ ruler rules), grafana (provisioning + dashboards), k8s,
                      kind (values for the upstream charts)
 charts/otel-shop     Helm chart
 tools/configcheck    config validation tests (own module: Prometheus deps)
 tools/logqlcheck     LogQL validation tests (own module: Loki pins an older Prometheus)
-scripts/             generators, smoke tests (compose, kind, scale-out, outage), kind install, local image build
+scripts/             generators, smoke tests (compose, kind, scale-out, outage, deadman), kind install, local image build
 docs/runbooks.md     one section per alert
 ```

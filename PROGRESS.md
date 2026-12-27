@@ -337,3 +337,30 @@ run pods in this sandbox).
 
 Next ideas: queue-size-based HPA or KEDA for the samplers; an alert on
 orphaned queue claims after a scale-down.
+
+## Improvement - Dec 27, 1:20 PM (dead man's switch for the alerting pipeline)
+
+Why: every alert depended on Prometheus evaluating it and Alertmanager
+delivering it, and nothing noticed if either died.
+
+Done:
+- `Watchdog` rule (`vector(time())`, severity none) whose `evaluated_at`
+  annotation carries the evaluation time; Alertmanager relays it every 30s
+  to the new `deadman` service (compose config and the kind values).
+- `cmd/deadman`, `internal/deadman`: `POST /heartbeat`, `GET /status`,
+  notifies `DEADMAN_NOTIFY_URL` directly (retry, hourly repeat, resolve).
+  It goes by the evaluation time, because Alertmanager relays the last
+  Watchdog for ~4 minutes after Prometheus dies.
+- Chart: `services.deadman` (1 replica) and `services.<name>.envFromSecret`.
+- `scripts/deadman-check.sh` (compose, single topology in CI): stops
+  Prometheus, then Alertmanager. Measured: noticed after 112s and 180s.
+- Smoke test check 36 (heartbeats arrive), also on kind; 3 configcheck
+  tests for the rule/route/service contract; a promtool group; runbook.
+
+Test status: 59 Go tests pass with `-race`; 32 configcheck; 3 logqlcheck;
+18 promtool groups; smoke 36 checks and the deadman check pass locally.
+The kind route is verified in CI only.
+
+Next ideas: queue-size-based HPA or KEDA for the samplers (a backend outage
+also fills the queue, so scale on CPU or throughput instead); an alert on
+orphaned queue claims after a scale-down.

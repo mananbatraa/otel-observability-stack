@@ -89,6 +89,30 @@ collector:
     enabled: false
     gateways: 2
     samplers: 2
+    # A sampler that is going away (rollout, node drain, scale-down) leaves
+    # the headless Service at once, but gateways keep sending to it until
+    # they see the new DNS answer, and the loadbalancing exporter does not
+    # re-route a batch whose sampler is gone. So a terminating sampler keeps
+    # running this long first: 30s for a cached CoreDNS answer, 5s for the
+    # gateways' resolver interval, 10s (decision_wait) to decide the last
+    # traces. Needs Kubernetes 1.30+ (preStop sleep); ignored on older
+    # clusters. 0 turns it off.
+    drainSeconds: 45
+    # HorizontalPodAutoscaler for the samplers (replaces `samplers`). Needs
+    # metrics-server and, because it removes pods as a matter of routine,
+    # queueStorage.persistence.enabled: with an emptyDir a scale-down during
+    # a backend outage would delete the backlog.
+    autoscaling:
+      enabled: false
+      minSamplers: 2
+      maxSamplers: 6
+      # Average CPU as a share of collector.resources.requests.cpu. Queue
+      # size is the wrong signal: it grows when a backend is down, and more
+      # samplers cannot fix that.
+      targetCPUUtilizationPercentage: 70
+      # Every change of the sampler set moves part of the trace-ID ring and
+      # splits the traces in flight, so give up a sampler reluctantly.
+      scaleDownStabilizationSeconds: 600
   # Share of ordinary traces Tempo keeps; errors, traces slower than the
   # latency SLO and force-sampled requests are always kept.
   tailSamplingPercent: 10

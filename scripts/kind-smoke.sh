@@ -79,6 +79,13 @@ if [[ "$(helm get values otel-shop -n shop -a -o json | python3 -c 'import json,
   GATEWAYS=$gateways SAMPLERS=$samplers TIMEOUT=${TIMEOUT:-300} ./scripts/scale-out-check.sh
 fi
 
+# deploy/kind/otel-shop.yaml autoscales the samplers: scale up and back
+# down under load without losing a trace. Before the outage check, which
+# replaces the Tempo pod behind our port-forward.
+if kubectl -n shop get hpa otel-shop-collector-sampler >/dev/null 2>&1; then
+  TIMEOUT=${TIMEOUT:-300} ./scripts/autoscale-check.sh
+fi
+
 # deploy/kind/otel-shop.yaml puts the export queues on PersistentVolumeClaims:
 # take Tempo and Loki down, delete every collector pod, and require every
 # checkout placed meanwhile to arrive once the backends are back.

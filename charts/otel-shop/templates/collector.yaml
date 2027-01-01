@@ -6,6 +6,21 @@
 {{- if and $scaleOut (lt (int .Values.collector.scaleOut.samplers) 1) }}
 {{- fail "collector.scaleOut.samplers must be at least 1" }}
 {{- end }}
+{{- $hpa := .Values.collector.scaleOut.autoscaling }}
+{{- if $hpa.enabled }}
+{{- if not $scaleOut }}
+{{- fail "collector.scaleOut.autoscaling scales the sampler tier; set collector.scaleOut.enabled=true" }}
+{{- end }}
+{{- if not .Values.collector.queueStorage.persistence.enabled }}
+{{- fail "collector.scaleOut.autoscaling removes sampler pods, and with an emptyDir their unsent backlog; set collector.queueStorage.persistence.enabled=true" }}
+{{- end }}
+{{- if or (lt (int $hpa.minSamplers) 1) (lt (int $hpa.maxSamplers) (int $hpa.minSamplers)) }}
+{{- fail "collector.scaleOut.autoscaling needs 1 <= minSamplers <= maxSamplers" }}
+{{- end }}
+{{- if not (dig "requests" "cpu" "" .Values.collector.resources) }}
+{{- fail "collector.scaleOut.autoscaling measures CPU against the request; set collector.resources.requests.cpu" }}
+{{- end }}
+{{- end }}
 {{- $fullname := include "otel-shop.fullname" . }}
 {{- $files := "" }}
 {{- range $f := list "config.yaml" "gateway.yaml" "sampler.yaml" }}
@@ -52,9 +67,42 @@ data:
       "replicas" .Values.collector.scaleOut.samplers
       "args" (list "--config=/etc/otelcol/config.yaml" "--config=/etc/otelcol/sampler.yaml")
       "headless" true "checksum" (sha256sum $files)
+      "autoscaled" $hpa.enabled "drainSeconds" (int .Values.collector.scaleOut.drainSeconds)
       "env" (dict "TEMPO_OTLP_ENDPOINT" .Values.collector.tempoEndpoint
                   "LOKI_OTLP_ENDPOINT" .Values.collector.lokiEndpoint
                   "TAIL_SAMPLING_PERCENT" (toString .Values.collector.tailSamplingPercent))) }}
+{{- end }}
+{{- if $hpa.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $fullname }}-collector-sampler
+  labels:
+    {{- include "otel-shop.allLabels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: StatefulSet
+    name: {{ $fullname }}-collector-sampler
+  minReplicas: {{ $hpa.minSamplers }}
+  maxReplicas: {{ $hpa.maxSamplers }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $hpa.targetCPUUtilizationPercentage }}
+  behavior:
+    scaleUp:
+      policies:
+        - { type: Percent, value: 100, periodSeconds: 60 }
+    scaleDown:
+      stabilizationWindowSeconds: {{ $hpa.scaleDownStabilizationSeconds }}
+      # One at a time, so the ring settles between removals.
+      policies:
+        - { type: Pods, value: 1, periodSeconds: 120 }
 {{- end }}
 {{- if .Values.collector.serviceMonitor.enabled }}
 ---

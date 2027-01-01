@@ -374,6 +374,42 @@ and 2 samplers). `OTelCollectorTraceAffinityBroken` alerts on the same
 ratio in production and `OTelCollectorLoadBalancerNoBackends` pages when a
 gateway resolves no sampler.
 
+#### Adding and removing samplers
+
+```bash
+helm upgrade --install shop charts/otel-shop -n shop \
+  --set collector.scaleOut.enabled=true \
+  --set collector.queueStorage.persistence.enabled=true \
+  --set collector.scaleOut.autoscaling.enabled=true     # 2-6 samplers at 70% CPU; needs metrics-server
+```
+
+Adding a sampler is easy; removing one is where traces get lost. The pod
+leaves the headless Service at once, but a gateway keeps sending to it
+until it sees the new DNS answer, and the `loadbalancing` exporter does not
+re-route a batch whose sampler is gone
+([contrib#1690](https://github.com/open-telemetry/opentelemetry-collector-contrib/issues/1690)).
+So a terminating sampler first keeps running for
+`collector.scaleOut.drainSeconds` (45 s: a 30 s CoreDNS TTL, the 5 s
+resolver interval and the 10 s `decision_wait`), with a `preStop` sleep
+because the collector image has no shell. This covers rollouts and node
+drains too, and needs Kubernetes 1.30+.
+
+The `HorizontalPodAutoscaler` is built around the same risk:
+
+- **It scales on CPU, not on queue size.** The export queue grows when
+  Tempo is down, and more samplers cannot fix that.
+- **It gives samplers up slowly**: one at a time, after 10 quiet minutes.
+  Every change of the ring splits the traces in flight.
+- **It requires persistent queues.** A scale-down during an outage leaves
+  the backlog on the removed pod's claim instead of deleting it. The chart
+  refuses autoscaling on an emptyDir, and `OTelCollectorBacklogStranded`
+  says which pod to bring back.
+
+`scripts/autoscale-check.sh` runs on kind in CI: it lowers the CPU target
+until a third sampler takes traffic, raises it again, and places
+force-sampled checkouts until well after the pod is gone. Every one must
+be in Tempo with the spans of all three services.
+
 ## Durable delivery
 
 Every exporter that talks to a backend keeps its sending queue on disk and
@@ -498,6 +534,7 @@ go test ./internal/e2e -run '^$' -bench InstrumentationOverhead -benchmem -count
 | `OTelCollectorExportFailures` | ticket | an exporter gave up on data (a permanent error) |
 | `OTelCollectorExportStalled` | ticket | an exporter has a backlog and delivered nothing for 5 min (backend down; data is buffered on disk) |
 | `OTelCollectorExportQueueNearlyFull` | page | an exporter's sending queue is over 80% full for 2 min; when full, new data is dropped |
+| `OTelCollectorBacklogStranded` | ticket | a collector pod has been gone for 15 min and left unsent batches in its on-disk queue (Kubernetes) |
 | `OTelCollectorRefusingData` | page | the collector is rejecting telemetry |
 | `OTelCollectorTailSamplingDroppedEarly` | ticket | the tail sampler evicts traces before deciding |
 | `OTelCollectorTraceAffinityBroken` | ticket | over half of service-graph edges expire unpaired for 15 min (scale-out routing is splitting traces) |
@@ -590,12 +627,12 @@ that no heartbeat arrives.
 | --- | --- | --- |
 | Cross-service tests | All three services over real HTTP with in-memory exporters: one connected trace with the right parent chain and remote parents, baggage reaches orders, stock is released when payment is declined, an injected fault becomes a 502 whose body carries the trace ID and whose spans are marked as errors, logs on stdout and OTLP carry that trace ID, an injected catalog panic is recovered, logged with the trace ID and leaves stock untouched, metrics are labelled by route and probes are not counted, `debug.force_sample` baggage marks every service's server span | `internal/e2e` |
 | Unit tests | config parsing, fault injector, all-or-nothing reservations with no overselling under 200 concurrent reservations, JSON client error mapping, log fan-out and level filtering, graceful shutdown with readiness drain, open-loop load generator (mix, drops when saturated, percentiles), dead man's switch on a fake clock (6 h of steady heartbeats stay quiet, stale evaluations do not count, repeat, resolve, retry without leaking the webhook URL) | `internal/*` |
-| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; exemplars come only from the post-sampling spanmetrics connector, SDK exemplars are off and dashboards read exemplars only from kept traces; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read; every backend exporter (single collector, gateway, merged sampler) queues on a `file_storage` extension and retries without a deadline, and the queue directory is a volume in both compose topologies (one per replica) and a size-capped emptyDir in the rendered chart; with persistence on (single, scale-out and the kind values, rendered by `helm template`) every collector is a StatefulSet with a `ReadWriteOnce` claim at the queue path, a matching `fsGroup` and claims kept on scale-down; the Watchdog rule, its Alertmanager route (compose and kind) and the `deadman` service agree on names, address and timing | `tools/configcheck` |
+| Config tests | every PromQL expression in rules and dashboards parses and only queries metrics the stack emits; datasource cross-links resolve; collector pipelines are wired (single collector, gateway, and the sampler config merged the way the collector merges `--config` files); gateways route traces only by trace ID and run nothing that needs whole traces; every collector is discoverable by Prometheus in both compose topologies; kind runs the scale-out topology; tail sampling sits after spanmetrics and before Tempo with the four policies; exemplars come only from the post-sampling spanmetrics connector, SDK exemplars are off and dashboards read exemplars only from kept traces; dashboard RED queries exclude `/admin` routes; the SLO's `le` bucket exists in the services' histogram views; each alert's runbook anchor exists; the kind values wire the upstream charts to the chart (datasource UIDs, sidecar labels and namespaces, ruler paths and URLs, collector endpoints); `runAsNonRoot` is verifiable (numeric UID); the README lists every alert any ruler defines and documents every environment variable the services and collectors read; every backend exporter (single collector, gateway, merged sampler) queues on a `file_storage` extension and retries without a deadline, and the queue directory is a volume in both compose topologies (one per replica) and a size-capped emptyDir in the rendered chart; with persistence on (single, scale-out and the kind values, rendered by `helm template`) every collector is a StatefulSet with a `ReadWriteOnce` claim at the queue path, a matching `fsGroup` and claims kept on scale-down; the sampler autoscaler targets the sampler StatefulSet, owns its replica count and is refused without persistent queues, and samplers drain for longer than DNS, the resolver and `decision_wait` need; the Watchdog rule, its Alertmanager route (compose and kind) and the `deadman` service agree on names, address and timing | `tools/configcheck` |
 | LogQL tests | every Loki rule and dashboard Loki query parses with Loki 3.6's parser; ruler rules are metric queries; stream selectors only use labels Loki indexes for OTLP; alerts have severity, `source="loki"` and a runbook anchor; the panic alert matches the message the server logs; dashboards only graph log series a recording rule produces | `tools/logqlcheck` |
 | promtool | 18 rule test groups: fast burn pages after its `for`, slow burn only tickets, healthy traffic and non-API routes stay quiet, symptom and pipeline alerts fire and stay quiet, a backend outage tickets only for the exporter that stopped sending, the watchdog always fires with its evaluation time | `deploy/prometheus/tests` |
 | Benchmarks | every benchmark runs one iteration in CI so it cannot rot | CI |
 | Static checks | `promtool check`, `amtool check-config`, `loki -verify-config`, `otelcol validate`, `helm lint --strict`, `kubeconform` with CRD schemas, generated files up to date | CI |
-| Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards, then the scale-out checks against 2 gateways and 2 samplers behind a headless Service, then the outage test with every collector pod deleted mid-outage (queues on PVCs) | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
+| Kubernetes | kind cluster with kube-prometheus-stack, Tempo, Loki and the chart: PrometheusRules loaded by the operator, ServiceMonitor targets up, dashboards imported by the Grafana sidecar into their folder, LogQL rules loaded via the Loki sidecar, then the full smoke test through port-forwards, then the scale-out checks against 2 gateways and 2 samplers behind a headless Service, then the autoscaler check (2 to 3 to 2 samplers under load, no trace lost), then the outage test with every collector pod deleted mid-outage (queues on PVCs) | `scripts/kind-up.sh`, `scripts/kind-smoke.sh` |
 | Smoke test | Boots the compose stack; a force-sampled checkout must appear as a trace spanning 3 services in Tempo, an unforced error trace must be kept by the tail sampler, as a log line with its trace ID in Loki, as metrics, service-graph edges and SLO series in Prometheus; all rules healthy; Loki ruler rules loaded and the log-derived series reaches Prometheus; Grafana provisioned, every datasource reaches its backend and the overview's Service variable lists the services; faults move the SLI; every exemplar's trace ID resolves in Tempo; an error burst and a panic each fire their LogQL alert into Alertmanager | `scripts/smoke.sh` (36 checks), run for both collector topologies; `scripts/scale-out-check.sh` |
 | Outage test | Tempo and Loki down, 8 force-sampled checkouts, every collector restarted mid-outage (on kind: every collector pod deleted and replaced), backends back: all 8 traces (3 services each) reach Tempo and their logs reach Loki, and the backlog drains | `scripts/outage-check.sh`, run for both compose topologies and on kind |
 | Dead man's switch test | Prometheus stopped, then Alertmanager stopped: each is noticed within the timeout with the right reason, and the switch recovers | `scripts/deadman-check.sh` (compose) |
@@ -665,6 +702,6 @@ deploy/              collector (single, gateway, sampler), prometheus (rules + t
 charts/otel-shop     Helm chart
 tools/configcheck    config validation tests (own module: Prometheus deps)
 tools/logqlcheck     LogQL validation tests (own module: Loki pins an older Prometheus)
-scripts/             generators, smoke tests (compose, kind, scale-out, outage, deadman), kind install, local image build
+scripts/             generators, smoke tests (compose, kind, scale-out, autoscale, outage, deadman), kind install, local image build
 docs/runbooks.md     one section per alert
 ```

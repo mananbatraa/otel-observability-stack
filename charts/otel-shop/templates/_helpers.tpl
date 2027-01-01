@@ -78,12 +78,16 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 One collector tier: Deployment + Service, or StatefulSet + Service when
 collector.queueStorage.persistence.enabled (one PersistentVolumeClaim per
 pod, so the export queue survives the pod). Takes a dict with root, name,
-component, replicas, args, env (map), headless (bool) and checksum.
+component, replicas, args, env (map), headless (bool) and checksum, and
+optionally autoscaled (bool: an autoscaler owns the replica count) and
+drainSeconds (keep running this long after termination starts).
 */}}
 {{- define "otel-shop.collector" -}}
 {{- $root := .root }}
 {{- $ctx := dict "root" $root "component" .component }}
 {{- $pvc := $root.Values.collector.queueStorage.persistence }}
+{{- $drain := int .drainSeconds }}
+{{- if not (semverCompare ">=1.30.0-0" $root.Capabilities.KubeVersion.Version) }}{{ $drain = 0 }}{{ end }}
 ---
 apiVersion: apps/v1
 kind: {{ ternary "StatefulSet" "Deployment" $pvc.enabled }}
@@ -93,7 +97,9 @@ metadata:
     {{- include "otel-shop.labels" $root | nindent 4 }}
     {{- include "otel-shop.selectorLabels" $ctx | nindent 4 }}
 spec:
+  {{- if not .autoscaled }}
   replicas: {{ .replicas }}
+  {{- end }}
   {{- if $pvc.enabled }}
   serviceName: {{ .name }}
   # Collectors share no state with each other: start and stop them all at
@@ -129,6 +135,10 @@ spec:
         fsGroup: {{ $root.Values.podSecurityContext.runAsGroup }}
         fsGroupChangePolicy: OnRootMismatch
         {{- end }}
+      {{- if $drain }}
+      # The drain below, then the usual 30s to shut down.
+      terminationGracePeriodSeconds: {{ add $drain 30 }}
+      {{- end }}
       containers:
         - name: otel-collector
           image: "{{ $root.Values.collector.image.repository }}:{{ $root.Values.collector.image.tag }}"
@@ -151,6 +161,13 @@ spec:
             httpGet: { path: /, port: health }
           livenessProbe:
             httpGet: { path: /, port: health }
+          {{- if $drain }}
+          # Gateways send here until DNS tells them otherwise: keep
+          # receiving (see collector.scaleOut.drainSeconds).
+          lifecycle:
+            preStop:
+              sleep: { seconds: {{ $drain }} }
+          {{- end }}
           resources:
             {{- toYaml $root.Values.collector.resources | nindent 12 }}
           securityContext:

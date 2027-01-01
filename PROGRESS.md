@@ -364,3 +364,31 @@ The kind route is verified in CI only.
 Next ideas: queue-size-based HPA or KEDA for the samplers (a backend outage
 also fills the queue, so scale on CPU or throughput instead); an alert on
 orphaned queue claims after a scale-down.
+
+## Improvement - Jan 1, 7:10 PM IST (autoscaled samplers that drain)
+
+Why: the sampler tier had a fixed size, and removing a sampler lost traces:
+gateways keep sending to it until DNS catches up, and the `loadbalancing`
+exporter does not re-route a batch whose sampler is gone.
+
+Done:
+- `collector.scaleOut.drainSeconds` (45): `preStop` sleep on the samplers
+  plus a longer grace period; also covers rollouts and node drains. Left
+  out below Kubernetes 1.30.
+- `collector.scaleOut.autoscaling`: HPA (CPU) on the sampler StatefulSet.
+  The chart refuses it without scale-out, persistent queues or a CPU
+  request, and stops setting `replicas` when it is on.
+- Alert `OTelCollectorBacklogStranded` + promtool group + runbook.
+- `scripts/autoscale-check.sh`, run by `kind-smoke.sh`: 2 -> 3 -> 2
+  samplers under load. First CI run: 194 traces placed during the
+  scale-down, all whole. `kind-up.sh` installs metrics-server 0.9.2.
+- `tools/configcheck/autoscaling_test.go`: 4 tests.
+
+Local note: a `go install`ed helm renders for an old default Kubernetes
+version; pass `--kube-version 1.33.0` to see the preStop hook.
+
+Test status: 59 Go tests pass with `-race`; 36 configcheck; 3 logqlcheck;
+19 promtool groups.
+
+Next ideas: scale the gateways (stateless, CPU); `resolver.k8s` instead of
+DNS, which would shorten the drain.

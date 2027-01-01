@@ -4121,6 +4121,22 @@ spec:
         for: 2m
         labels:
           severity: page
+      - alert: OTelCollectorBacklogStranded
+        annotations:
+          description: '{{ $labels.pod }} had a backlog for {{ $labels.exporter }} when
+            it went away and has not come back. With persistent queues the data waits
+            on its PersistentVolumeClaim until a pod of that name runs again.'
+          runbook_url: docs/runbooks.md#otel-collector-backlog-stranded
+          summary: Collector pod {{ $labels.pod }} is gone with {{ $value }} unsent batches
+        expr: |
+          last_over_time(
+            (max by (namespace, pod, exporter) (otelcol_exporter_queue_size{pod!="",exporter=~"otlp/tempo|otlphttp/loki"}))[12h:1m]
+          ) > 10
+          unless on (namespace, pod, exporter)
+          otelcol_exporter_queue_size
+        for: 15m
+        labels:
+          severity: ticket
       - alert: OTelCollectorRefusingData
         annotations:
           description: The memory limiter or a full queue is rejecting incoming telemetry;

@@ -98,6 +98,44 @@ tests:
               description: "The collector gave up on telemetry through otlphttp/loki (a permanent error, or an exporter without unlimited retries); that data is dropped."
               runbook_url: docs/runbooks.md#otel-collector-export-failures
 
+  # Three pods go away with something in their queue. sampler-2 was scaled
+  # down mid-outage and never returns: alert. sampler-1 was replaced (new
+  # IP), sent its backlog and was scaled down empty later: its old series
+  # must not count. sampler-3 left with a few batches in flight: normal.
+  # sampler-0 is still there with a backlog: not stranded. The compose
+  # series (no pod label) is ignored.
+  - name: backlog stranded by a scale-down
+    interval: 1m
+    input_series:
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",namespace="shop",pod="sampler-0",instance="10.0.0.1:8888"}'
+        values: '500x120'
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",namespace="shop",pod="sampler-1",instance="10.0.0.2:8888"}'
+        values: '400x10 stale'
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",namespace="shop",pod="sampler-1",instance="10.0.0.9:8888"}'
+        values: '_x12 300 0x10 stale'
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",namespace="shop",pod="sampler-2",instance="10.0.0.3:8888"}'
+        values: '100+20x10 stale'
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",namespace="shop",pod="sampler-3",instance="10.0.0.4:8888"}'
+        values: '3x10 stale'
+      - series: 'otelcol_exporter_queue_size{exporter="otlp/tempo",instance="172.18.0.5:8888"}'
+        values: '500x10 stale'
+    alert_rule_test:
+      - eval_time: 20m   # gone for 10m: could still be a slow reschedule
+        alertname: OTelCollectorBacklogStranded
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: OTelCollectorBacklogStranded
+        exp_alerts:
+          - exp_labels:
+              severity: ticket
+              namespace: shop
+              pod: sampler-2
+              exporter: otlp/tempo
+            exp_annotations:
+              summary: "Collector pod sampler-2 is gone with 300 unsent batches"
+              description: "sampler-2 had a backlog for otlp/tempo when it went away and has not come back. With persistent queues the data waits on its PersistentVolumeClaim until a pod of that name runs again."
+              runbook_url: docs/runbooks.md#otel-collector-backlog-stranded
+
   # Tempo is down: the otlp/tempo queue holds batches and nothing is sent.
   # Loki is fine (queue drains, records are sent); prometheus has nothing
   # queued. Only Tempo's exporter alerts.

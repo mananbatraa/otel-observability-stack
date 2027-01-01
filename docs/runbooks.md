@@ -132,6 +132,26 @@ is over 80% of its 5000 batches. When it is full new batches are refused
    capped at `collector.queueStorage.sizeLimit` (the pod is evicted above
    it).
 
+## otel-collector-backlog-stranded
+
+`OTelCollectorBacklogStranded` (ticket, Kubernetes only): a collector pod
+went away with unsent batches in its on-disk queue and no pod of that name
+has come back for 15 minutes. The usual cause is a scale-down (the
+autoscaler, or a lower `collector.scaleOut.samplers`) while Tempo was down.
+
+With `collector.queueStorage.persistence.enabled` nothing is lost yet: the
+batches are on the claim `queue-<pod>`, and only a pod with the same name
+mounts it. Without it the backlog went with the pod.
+
+1. Fix the backend first if it is still down (`OTelCollectorExportStalled`).
+2. Bring the pod back. For `...-sampler-3` that means at least 4 samplers:
+   `kubectl -n shop patch hpa otel-shop-collector-sampler --type=merge -p '{"spec":{"minReplicas":4}}'`,
+   or raise `collector.scaleOut.samplers` without the autoscaler.
+3. Wait until *Export queue fill* is back to zero, then undo step 2.
+4. Delete a claim only once you accept losing what is on it. The alert
+   stops by itself 12 hours after the pod went away, even if the claim
+   still holds data.
+
 ## otel-collector-refusing-data
 
 `OTelCollectorRefusingData` (page): the collector rejects incoming data,

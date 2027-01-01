@@ -114,6 +114,27 @@ groups:
           description: "The on-disk sending queue for {{ $labels.exporter }} is nearly full; when it is full new telemetry is dropped."
           runbook_url: docs/runbooks.md#otel-collector-export-queue-nearly-full
 
+      - alert: OTelCollectorBacklogStranded
+        # Kubernetes only (needs the pod label). A collector pod went away
+        # while its on-disk queue still held data and no pod of that name
+        # came back: a scale-down during a backend outage. Aggregating by
+        # pod before looking back means a pod that was replaced (new IP, new
+        # series) and then drained is judged by its latest value. A few
+        # batches in flight at the last scrape are normal, hence > 10.
+        expr: |
+          last_over_time(
+            (max by (namespace, pod, exporter) (otelcol_exporter_queue_size{pod!="",exporter=~"otlp/tempo|otlphttp/loki"}))[12h:1m]
+          ) > 10
+          unless on (namespace, pod, exporter)
+          otelcol_exporter_queue_size
+        for: 15m
+        labels:
+          severity: ticket
+        annotations:
+          summary: "Collector pod {{ $labels.pod }} is gone with {{ $value }} unsent batches"
+          description: "{{ $labels.pod }} had a backlog for {{ $labels.exporter }} when it went away and has not come back. With persistent queues the data waits on its PersistentVolumeClaim until a pod of that name runs again."
+          runbook_url: docs/runbooks.md#otel-collector-backlog-stranded
+
       - alert: OTelCollectorRefusingData
         expr: |
           sum by (receiver) (

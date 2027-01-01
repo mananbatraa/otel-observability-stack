@@ -384,11 +384,15 @@ Done:
   scale-down, all whole. A control run with `drainSeconds: 0` lost 7 of
   81 and failed the check. `kind-up.sh` installs metrics-server 0.9.2.
 - `tools/configcheck/autoscaling_test.go`: 4 tests.
+- Bug found by a red CI run: with Alertmanager down, `deadman` could blame
+  Prometheus. It took any heartbeat younger than the timeout as proof that
+  Alertmanager still delivers, but the last one always arrives later than
+  its evaluation. It now has to be younger than half the timeout.
 
 Local note: a `go install`ed helm renders for an old default Kubernetes
 version; pass `--kube-version 1.33.0` to see the preStop hook.
 
-Test status: 59 Go tests pass with `-race`; 36 configcheck; 3 logqlcheck;
+Test status: 60 Go tests pass with `-race`; 36 configcheck; 3 logqlcheck;
 19 promtool groups.
 
 Next ideas: scale the gateways (stateless, CPU); `resolver.k8s` instead of

@@ -195,6 +195,23 @@ func TestStaleEvaluationsAreNotHeartbeats(t *testing.T) {
 	})
 }
 
+// A heartbeat is delivered some time after it was evaluated, so the last one
+// before Alertmanager dies is younger than its evaluation. That must not
+// pass for an Alertmanager that still delivers.
+func TestLateLastDeliveryBlamesAlertmanager(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sw, _ := newSwitch(t, &sink{})
+		if code := post(sw, watchdog(time.Now().Add(-75*time.Second))); code != http.StatusNoContent {
+			t.Fatalf("heartbeat: %d", code)
+		}
+		time.Sleep(sw.cfg.Timeout - 75*time.Second)
+		st := sw.Status()
+		if st.State != StateSilent || !strings.Contains(st.Reason, "heartbeats stopped arriving") {
+			t.Errorf("status = %s (%s), want silent because heartbeats stopped arriving", st.State, st.Reason)
+		}
+	})
+}
+
 func TestNeverReceivingAHeartbeatNotifies(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &sink{}

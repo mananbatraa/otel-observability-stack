@@ -227,7 +227,10 @@ func (s *Switch) Status() Status {
 	switch {
 	case received.IsZero():
 		st.Reason = "no heartbeat has arrived since startup: check the Watchdog rule and Alertmanager's route to this service"
-	case now.Sub(received) < s.cfg.Timeout:
+	// Not the whole timeout: the last Watchdog Alertmanager delivered before
+	// it died was evaluated up to 75s earlier, so when the evaluation runs
+	// out the delivery has not. Half of it still spans several deliveries.
+	case now.Sub(received) < s.cfg.Timeout/2:
 		st.Reason = "Alertmanager still delivers, but Prometheus has stopped evaluating rules or cannot reach Alertmanager"
 	default:
 		st.Reason = "heartbeats stopped arriving: Alertmanager is down or cannot deliver, or Prometheus has been gone for several minutes"

@@ -410,6 +410,11 @@ until a third sampler takes traffic, raises it again, and places
 force-sampled checkouts until well after the pod is gone. Every one must
 be in Tempo with the spans of all three services.
 
+| Scale-down from 3 to 2 samplers on kind, under load | Traces lost or incomplete |
+| --- | --- |
+| `drainSeconds: 0` (the check fails) | 7 of 81 |
+| `drainSeconds: 45` (two runs) | 0 of 194 and 0 of 218 |
+
 ## Durable delivery
 
 Every exporter that talks to a backend keeps its sending queue on disk and

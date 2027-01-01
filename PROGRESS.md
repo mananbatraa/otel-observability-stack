@@ -381,7 +381,8 @@ Done:
 - Alert `OTelCollectorBacklogStranded` + promtool group + runbook.
 - `scripts/autoscale-check.sh`, run by `kind-smoke.sh`: 2 -> 3 -> 2
   samplers under load. First CI run: 194 traces placed during the
-  scale-down, all whole. `kind-up.sh` installs metrics-server 0.9.2.
+  scale-down, all whole. A control run with `drainSeconds: 0` lost 7 of
+  81 and failed the check. `kind-up.sh` installs metrics-server 0.9.2.
 - `tools/configcheck/autoscaling_test.go`: 4 tests.
 
 Local note: a `go install`ed helm renders for an old default Kubernetes

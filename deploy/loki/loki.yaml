@@ -61,8 +61,13 @@ ruler:
       prometheus:
         url: http://prometheus:9090/api/v1/write
 
+# Off because it can crash Loki: the module that tees pushes to it does not
+# declare that it needs the tenant configs, so on some starts it gets a nil
+# one and the first push panics (TenantConfigs.getOverridesForUser from
+# pattern.TeeService.sendBatch; seen in 3.6.0, the dependency is still
+# missing in 3.7.0). Nothing here needs it but Explore's Patterns tab.
 pattern_ingester:
-  enabled: true
+  enabled: false
 
 analytics:
   reporting_enabled: false

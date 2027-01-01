@@ -228,8 +228,7 @@ failed stock releases, errors in background work.
    the messages.
 2. Expand a line and follow **View trace** (the record's `trace_id`) to see
    which call failed and in which service the error started.
-3. Open the query in Explore (Loki) and use the *Patterns* tab to see
-   which message dominates, or narrow with
+3. Open the query in Explore (Loki) and narrow it to one message with
    `{service_name="orders"} | severity_number >= 17 |= "reserve stock"`.
 4. If the SLO alerts are firing too, follow
    [storefront-availability](#storefront-availability) instead; this alert

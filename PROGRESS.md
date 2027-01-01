@@ -388,6 +388,9 @@ Done:
   Prometheus. It took any heartbeat younger than the timeout as proof that
   Alertmanager still delivers, but the last one always arrives later than
   its evaluation. It now has to be younger than half the timeout.
+- Second red CI run: Loki 3.6.0 panicked on startup in its pattern-ingester
+  tee and stayed down. Turned `pattern_ingester` off (reason in
+  `deploy/loki/loki.yaml`). 15 local starts did not reproduce the panic.
 
 Local note: a `go install`ed helm renders for an old default Kubernetes
 version; pass `--kube-version 1.33.0` to see the preStop hook.
